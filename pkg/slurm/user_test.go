@@ -20,33 +20,33 @@ import (
 )
 
 // fakeUsers replaces the NSS lookup with a fixed set of users for one test.
-func fakeUsers(t *testing.T, users map[string]JobUser, lookupErr error) {
+func fakeUsers(t *testing.T, users map[string]User, lookupErr error) {
 	t.Helper()
-	orig := lookupJobUser
-	t.Cleanup(func() { lookupJobUser = orig })
-	lookupJobUser = func(_ context.Context, name string) (JobUser, error) {
+	orig := lookupUser
+	t.Cleanup(func() { lookupUser = orig })
+	lookupUser = func(_ context.Context, name string) (User, error) {
 		if lookupErr != nil {
-			return JobUser{}, lookupErr
+			return User{}, lookupErr
 		}
 		u, ok := users[name]
 		if !ok {
-			return JobUser{}, errUnknownUser
+			return User{}, errUnknownUser
 		}
 		return u, nil
 	}
 }
 
-// podForUser is a pod whose JobUserAnnotation is user; none when user is "".
+// podForUser is a pod whose UserAnnotation is user; none when user is "".
 func podForUser(user string) v1.Pod {
 	pod := v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns"}}
 	if user != "" {
-		pod.Annotations = map[string]string{JobUserAnnotation: user}
+		pod.Annotations = map[string]string{UserAnnotation: user}
 	}
 	return pod
 }
 
-func TestJobUserFor(t *testing.T) {
-	users := map[string]JobUser{
+func TestUserFor(t *testing.T) {
+	users := map[string]User{
 		"alice":   {Name: "alice", UID: 1500, GID: 1500, Groups: []uint32{1500, 4000}, Home: "/home/alice"},
 		"svc":     {Name: "svc", UID: 999, GID: 999, Groups: []uint32{999}, Home: "/var/lib/svc"},
 		"j.doe-2": {Name: "j.doe-2", UID: 2000, GID: 2000, Groups: []uint32{2000}, Home: "/home/j.doe-2"},
@@ -84,25 +84,25 @@ func TestJobUserFor(t *testing.T) {
 			if tt.runAsUser != nil {
 				pod.Spec.SecurityContext = &v1.PodSecurityContext{RunAsUser: tt.runAsUser}
 			}
-			u, err := jobUserFor(context.Background(), tt.config, pod)
+			u, err := userFor(context.Background(), tt.config, pod)
 			if tt.wantErr != "" {
-				var jue *jobUserError
+				var jue *userError
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !errors.As(err, &jue) || jue.badRequest != tt.badReq {
-					t.Fatalf("jobUserFor() err = %v, want %q (badRequest %v)", err, tt.wantErr, tt.badReq)
+					t.Fatalf("userFor() err = %v, want %q (badRequest %v)", err, tt.wantErr, tt.badReq)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("jobUserFor() err = %v", err)
+				t.Fatalf("userFor() err = %v", err)
 			}
 			if tt.wantUID == 0 {
 				if u != nil {
-					t.Fatalf("jobUserFor() = %+v, want nil", u)
+					t.Fatalf("userFor() = %+v, want nil", u)
 				}
 				return
 			}
 			if u == nil || u.Name != tt.user || u.UID != tt.wantUID {
-				t.Fatalf("jobUserFor() = %+v, want %s with UID %d", u, tt.user, tt.wantUID)
+				t.Fatalf("userFor() = %+v, want %s with UID %d", u, tt.user, tt.wantUID)
 			}
 		})
 	}
