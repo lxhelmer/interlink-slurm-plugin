@@ -46,22 +46,27 @@ func (c SlurmConfig) effectiveMinUID() int64 {
 	return DefaultMinUID
 }
 
-// lookupUserByName finds a user by name. It is a variable so that tests need no
-// real accounts.
-var lookupUserByName = lookupUserWithGetent
+// getentCommand and idCommand are the programs lookupUserByName runs. They are
+// variables so that tests can put stand-ins in their place.
+var (
+	getentCommand = "getent"
+	idCommand     = "id"
+)
 
-// lookupUserWithGetent asks NSS (getent passwd, id -G) for the user, so that accounts
-// that only exist in LDAP (through sssd or nslcd) are found. Go's os/user only
-// reads /etc/passwd when built with CGO_ENABLED=0, as the releases are.
-func lookupUserWithGetent(ctx context.Context, name string) (User, error) {
-	out, err := exec.CommandContext(ctx, "getent", "passwd", name).Output()
+// lookupUserByName finds a user by name, with its UID, primary GID, every group
+// it belongs to and its home. It asks NSS (getent passwd, id -G), so that
+// accounts that only exist in LDAP (through sssd or nslcd) are found: Go's
+// os/user only reads /etc/passwd when built with CGO_ENABLED=0, as the releases
+// are.
+func lookupUserByName(ctx context.Context, name string) (User, error) {
+	out, err := exec.CommandContext(ctx, getentCommand, "passwd", name).Output()
 	if err != nil {
 		var ee *exec.ExitError
 		// getent exits 2 when the key is not found.
 		if errors.As(err, &ee) && ee.ExitCode() == 2 {
 			return User{}, errUserNotFound
 		}
-		return User{}, fmt.Errorf("getent passwd %s: %w", name, err)
+		return User{}, fmt.Errorf("getent passwd %s: %w%s", name, err, stderrOf(err))
 	}
 	// getent passwd returns one entry per key it is given.
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -77,9 +82,9 @@ func lookupUserWithGetent(ctx context.Context, name string) (User, error) {
 	}
 
 	// id -G lists the primary group and every supplementary one, LDAP ones too.
-	out, err = exec.CommandContext(ctx, "id", "-G", u.Name).Output()
+	out, err = exec.CommandContext(ctx, idCommand, "-G", u.Name).Output()
 	if err != nil {
-		return User{}, fmt.Errorf("id -G %s: %w", u.Name, err)
+		return User{}, fmt.Errorf("id -G %s: %w%s", u.Name, err, stderrOf(err))
 	}
 	for _, f := range strings.Fields(string(out)) {
 		g, err := strconv.ParseUint(f, 10, 32)
@@ -89,6 +94,18 @@ func lookupUserWithGetent(ctx context.Context, name string) (User, error) {
 		u.Groups = append(u.Groups, uint32(g))
 	}
 	return u, nil
+}
+
+// stderrOf is ": " and what a failed command wrote to stderr, or "" when it
+// wrote nothing, so that the error says why the lookup failed.
+func stderrOf(err error) string {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
+			return ": " + msg
+		}
+	}
+	return ""
 }
 
 // parsePasswdLine reads one passwd(5) line: name:password:uid:gid:gecos:home:shell.

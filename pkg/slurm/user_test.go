@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,21 +22,37 @@ import (
 	commonIL "github.com/interlink-hq/interlink/pkg/interlink"
 )
 
-// stubUserLookup replaces the NSS lookup with a fixed set of users for one test.
+// stubUserLookup puts stand-ins for getent and id in place for one test, so
+// that lookupUserByName finds exactly users. With lookupErr set, getent fails
+// and writes it to stderr, as when sssd is down.
 func stubUserLookup(t *testing.T, users map[string]User, lookupErr error) {
 	t.Helper()
-	orig := lookupUserByName
-	t.Cleanup(func() { lookupUserByName = orig })
-	lookupUserByName = func(_ context.Context, name string) (User, error) {
-		if lookupErr != nil {
-			return User{}, lookupErr
-		}
-		u, ok := users[name]
-		if !ok {
-			return User{}, errUserNotFound
-		}
-		return u, nil
+	dir := t.TempDir()
+	var getent, id strings.Builder
+	getent.WriteString("#!/bin/sh\n")
+	if lookupErr != nil {
+		getent.WriteString("echo '" + lookupErr.Error() + "' >&2\nexit 1\n")
 	}
+	getent.WriteString("case \"$2\" in\n")
+	id.WriteString("#!/bin/sh\ncase \"$2\" in\n")
+	for name, u := range users {
+		fmt.Fprintf(&getent, "%s) echo '%s:x:%d:%d::%s:/bin/sh' ;;\n", name, name, u.UID, u.GID, u.Home)
+		groups := make([]string, len(u.Groups))
+		for i, g := range u.Groups {
+			groups[i] = strconv.FormatUint(uint64(g), 10)
+		}
+		fmt.Fprintf(&id, "%s) echo '%s' ;;\n", name, strings.Join(groups, " "))
+	}
+	getent.WriteString("*) exit 2 ;;\nesac\n")
+	id.WriteString("*) exit 1 ;;\nesac\n")
+	for path, script := range map[string]string{dir + "/getent": getent.String(), dir + "/id": id.String()} {
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	origGetent, origID := getentCommand, idCommand
+	t.Cleanup(func() { getentCommand, idCommand = origGetent, origID })
+	getentCommand, idCommand = dir+"/getent", dir+"/id"
 }
 
 // podWithUserAnnotation is a pod whose UserAnnotation is user; none when user is "".
@@ -104,6 +123,9 @@ func TestResolvePodUser(t *testing.T) {
 			if u == nil || u.Name != tt.user || u.UID != tt.wantUID {
 				t.Fatalf("resolvePodUser() = %+v, want %s with UID %d", u, tt.user, tt.wantUID)
 			}
+			if want := users[tt.user]; u.GID != want.GID || u.Home != want.Home || !slices.Equal(u.Groups, want.Groups) {
+				t.Fatalf("resolvePodUser() = %+v, want GID, home and groups of %+v", u, want)
+			}
 		})
 	}
 }
@@ -166,19 +188,19 @@ func TestSubmitHandlerRefusesUnknownUser(t *testing.T) {
 	}
 }
 
-// The real lookup goes through getent, which finds root on any Linux host.
-func TestLookupUserWithGetent(t *testing.T) {
+// Against the host's real getent and id, which find root on any Linux host.
+func TestLookupUserByNameOnHost(t *testing.T) {
 	if _, err := exec.LookPath("getent"); err != nil {
 		t.Skip("getent not installed")
 	}
-	u, err := lookupUserWithGetent(context.Background(), "root")
+	u, err := lookupUserByName(context.Background(), "root")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if u.Name != "root" || u.UID != 0 || u.GID != 0 || len(u.Groups) == 0 {
-		t.Fatalf("lookupUserWithGetent(root) = %+v", u)
+		t.Fatalf("lookupUserByName(root) = %+v", u)
 	}
-	if _, err := lookupUserWithGetent(context.Background(), "no_such_user_x9"); !errors.Is(err, errUserNotFound) {
-		t.Fatalf("lookupUserWithGetent(unknown) err = %v, want errUserNotFound", err)
+	if _, err := lookupUserByName(context.Background(), "no_such_user_x9"); !errors.Is(err, errUserNotFound) {
+		t.Fatalf("lookupUserByName(unknown) err = %v, want errUserNotFound", err)
 	}
 }
