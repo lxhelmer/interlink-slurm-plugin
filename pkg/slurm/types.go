@@ -87,10 +87,11 @@ type SlurmConfig struct {
 	Flavors                   map[string]FlavorConfig `yaml:"Flavors"`
 	DefaultFlavor             string                  `yaml:"DefaultFlavor"`
 	DefaultUID                *int64                  `yaml:"DefaultUID"` // Optional default User ID for all jobs (RFC: https://github.com/interlink-hq/interlink-slurm-plugin/discussions/58)
-	// RunJobsAsPodUser runs each pod's job as the pod's own user: the UID that
-	// DefaultUID, the flavor's UID and spec.securityContext.runAsUser resolve to,
-	// looked up through NSS so that LDAP accounts are found. A pod with no UID,
-	// a UID below MinUID or a UID no user has is refused. Default false.
+	// RunJobsAsPodUser runs each pod's job as the user its slurm-job.vk.io/user
+	// annotation names (a user name), looked up through NSS so that LDAP
+	// accounts are found. A pod without the annotation, naming no user, or whose
+	// user's UID is below MinUID is refused. The plugin trusts the annotation:
+	// the cluster must control who sets it. Default false.
 	RunJobsAsPodUser bool `yaml:"RunJobsAsPodUser"`
 	// MinUID is the lowest UID a pod may run as when RunJobsAsPodUser is on.
 	// Unset => 1000 (DefaultMinUID).

@@ -31,10 +31,12 @@ EnableProbes: true
 # DefaultUID: 1000                # Optional: Set a default UID for all jobs
 #                                 # Can be overridden per-pod using spec.securityContext.runAsUser
 
-# Run each pod's job as the pod's own user (the UID resolved above), looked up
-# through NSS (getent), so LDAP accounts work. A pod without a UID, with a UID
-# below MinUID, or with a UID that no user has is refused. Work in progress:
-# for now this only checks the user; jobs still run as before.
+# Run each pod's job as the user named by its slurm-job.vk.io/user annotation
+# (a user name), looked up through NSS (getent), so LDAP accounts work. A pod
+# without the annotation, naming no user, or whose user's UID is below MinUID is
+# refused. The plugin trusts the annotation: control who may set it, for example
+# with a Kyverno policy. Work in progress: for now this only checks the user;
+# jobs still run as before.
 # RunJobsAsPodUser: false
 # MinUID: 1000                    # Default 1000
 

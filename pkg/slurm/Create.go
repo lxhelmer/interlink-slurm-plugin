@@ -209,7 +209,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 	}
 	// With RunJobsAsPodUser, a pod that cannot run as its own user is refused
 	// before anything is written for it.
-	if _, err := jobUserFor(spanCtx, h.Config, data.Pod, flavor); err != nil {
+	if _, err := jobUserFor(spanCtx, h.Config, data.Pod); err != nil {
 		var jue *jobUserError
 		if errors.As(err, &jue) && jue.badRequest {
 			return fail(http.StatusBadRequest, err)

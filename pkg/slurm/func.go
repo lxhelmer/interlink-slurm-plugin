@@ -283,7 +283,7 @@ func NewSlurmConfig() (SlurmConfig, error) {
 			return SlurmConfig{}, err
 		}
 		if SlurmConfigInst.RunJobsAsPodUser {
-			log.G(context.Background()).Infof("Jobs run as the pod's own user, UID %d or above", SlurmConfigInst.minUID())
+			log.G(context.Background()).Infof("Jobs run as the user in the pod's %s annotation, UID %d or above", JobUserAnnotation, SlurmConfigInst.minUID())
 		}
 
 		if SlurmConfigInst.SocketDirRoot != "" {
