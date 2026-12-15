@@ -29,7 +29,7 @@ type User struct {
 // UserAnnotation is the user name a pod's job runs as when RunJobsAsPodUser
 // is on, looked up in LDAP through NSS. The plugin trusts it, so the cluster must
 // control who may set it (an admission policy such as Kyverno's).
-const UserAnnotation = "slurm-job.vk.io/job-user"
+const UserAnnotation = "slurm-job.vk.io/user"
 
 // errUnknownUser is a user that the host's user database does not know.
 var errUnknownUser = errors.New("unknown user")
