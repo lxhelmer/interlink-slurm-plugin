@@ -286,7 +286,7 @@ func NewSlurmConfig() (SlurmConfig, error) {
 			log.G(context.Background()).Infof("RunJobsAsPodUser is on: each pod must name its user in the %s annotation; "+
 				"the user is looked up with getent passwd, and a pod without the annotation, naming no user, "+
 				"or whose user has a UID below MinUID %d is refused. Jobs do not run as that user yet.",
-				UserAnnotation, SlurmConfigInst.minUID())
+				UserAnnotation, SlurmConfigInst.effectiveMinUID())
 		}
 
 		if SlurmConfigInst.SocketDirRoot != "" {

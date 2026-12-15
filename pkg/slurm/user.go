@@ -31,35 +31,35 @@ type User struct {
 // control who may set it (an admission policy such as Kyverno's).
 const UserAnnotation = "slurm-job.vk.io/user"
 
-// errUnknownUser is a user that the host's user database does not know.
-var errUnknownUser = errors.New("unknown user")
+// errUserNotFound means getent passwd found no user by that name.
+var errUserNotFound = errors.New("user not found")
 
-// userNameRe is what the annotation may hold: a user name. It starts with a
+// validUserNameRe is what the annotation may hold: a user name. It starts with a
 // letter or "_", so getent cannot read it as a UID nor getent or id as an option.
-var userNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.@-]*$`)
+var validUserNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.@-]*$`)
 
-// minUID is the configured MinUID, or DefaultMinUID when it is not set.
-func (c SlurmConfig) minUID() int64 {
+// effectiveMinUID is the configured MinUID, or DefaultMinUID when it is not set.
+func (c SlurmConfig) effectiveMinUID() int64 {
 	if c.MinUID != nil {
 		return *c.MinUID
 	}
 	return DefaultMinUID
 }
 
-// lookupUser finds a user by name. It is a variable so that tests need no
+// lookupUserByName finds a user by name. It is a variable so that tests need no
 // real accounts.
-var lookupUser = lookupUserNSS
+var lookupUserByName = lookupUserWithGetent
 
-// lookupUserNSS asks NSS (getent passwd, id -G) for the user, so that accounts
+// lookupUserWithGetent asks NSS (getent passwd, id -G) for the user, so that accounts
 // that only exist in LDAP (through sssd or nslcd) are found. Go's os/user only
 // reads /etc/passwd when built with CGO_ENABLED=0, as the releases are.
-func lookupUserNSS(ctx context.Context, name string) (User, error) {
+func lookupUserWithGetent(ctx context.Context, name string) (User, error) {
 	out, err := exec.CommandContext(ctx, "getent", "passwd", name).Output()
 	if err != nil {
 		var ee *exec.ExitError
 		// getent exits 2 when the key is not found.
 		if errors.As(err, &ee) && ee.ExitCode() == 2 {
-			return User{}, errUnknownUser
+			return User{}, errUserNotFound
 		}
 		return User{}, fmt.Errorf("getent passwd %s: %w", name, err)
 	}
@@ -111,43 +111,44 @@ func parsePasswdLine(line string) (User, error) {
 	return User{Name: f[0], UID: uint32(uid), GID: uint32(gid), Home: f[5]}, nil
 }
 
-// userError is a pod that cannot run as its own user. badRequest is true when
-// the pod is at fault (no or a malformed annotation, an unknown user, a UID
-// below MinUID) and false when the lookup itself failed.
-type userError struct {
+// resolvePodUserError is why resolvePodUser found no user for a pod. podAtFault
+// is true when the pod is to blame (no or a malformed annotation, an unknown
+// user, a UID below MinUID), answered with 400, and false when the lookup itself
+// failed, answered with 500.
+type resolvePodUserError struct {
 	err        error
-	badRequest bool
+	podAtFault bool
 }
 
-func (e *userError) Error() string { return e.err.Error() }
-func (e *userError) Unwrap() error { return e.err }
+func (e *resolvePodUserError) Error() string { return e.err.Error() }
+func (e *resolvePodUserError) Unwrap() error { return e.err }
 
-// userFor looks up the user that UserAnnotation names and checks its UID
+// resolvePodUser looks up the user that UserAnnotation names and checks its UID
 // against MinUID, when RunJobsAsPodUser is on. It returns nil, nil when the switch is off.
 // runAsUser, the flavor's UID and DefaultUID play no part in it.
-func userFor(ctx context.Context, config SlurmConfig, pod v1.Pod) (*User, error) {
+func resolvePodUser(ctx context.Context, config SlurmConfig, pod v1.Pod) (*User, error) {
 	if !config.RunJobsAsPodUser {
 		return nil, nil
 	}
-	bad := func(format string, a ...any) (*User, error) {
-		return nil, &userError{badRequest: true, err: fmt.Errorf("pod %s/%s: "+format, append([]any{pod.Namespace, pod.Name}, a...)...)}
+	rejectPod := func(format string, a ...any) (*User, error) {
+		return nil, &resolvePodUserError{podAtFault: true, err: fmt.Errorf("pod %s/%s: "+format, append([]any{pod.Namespace, pod.Name}, a...)...)}
 	}
 	name, ok := pod.Annotations[UserAnnotation]
 	if !ok || name == "" {
-		return bad("no %s annotation (RunJobsAsPodUser is on)", UserAnnotation)
+		return rejectPod("no %s annotation (RunJobsAsPodUser is on)", UserAnnotation)
 	}
-	if !userNameRe.MatchString(name) || len(name) > 256 {
-		return bad("%s %q is not a user name", UserAnnotation, name)
+	if !validUserNameRe.MatchString(name) || len(name) > 256 {
+		return rejectPod("%s %q is not a user name", UserAnnotation, name)
 	}
-	u, err := lookupUser(ctx, name)
-	if errors.Is(err, errUnknownUser) {
-		return bad("no user %q", name)
+	u, err := lookupUserByName(ctx, name)
+	if errors.Is(err, errUserNotFound) {
+		return rejectPod("no user %q", name)
 	}
 	if err != nil {
-		return nil, &userError{err: fmt.Errorf("pod %s/%s: looking up user %q: %w", pod.Namespace, pod.Name, name, err)}
+		return nil, &resolvePodUserError{err: fmt.Errorf("pod %s/%s: looking up user %q: %w", pod.Namespace, pod.Name, name, err)}
 	}
-	if lowest := config.minUID(); int64(u.UID) < lowest {
-		return bad("user %s has UID %d, below MinUID %d", u.Name, u.UID, lowest)
+	if lowest := config.effectiveMinUID(); int64(u.UID) < lowest {
+		return rejectPod("user %s has UID %d, below MinUID %d", u.Name, u.UID, lowest)
 	}
 	return &u, nil
 }
