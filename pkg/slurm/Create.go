@@ -3,6 +3,7 @@ package slurm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -200,13 +201,22 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 	workDir := getJobWorkDir(h.Config, metadata.Annotations, data.Pod.Namespace, string(data.Pod.UID))
 	socketDir := socketDirFor(h.Config.SocketDirRoot, string(data.Pod.UID))
 
-	if err := os.MkdirAll(filesPath, 0o755); err != nil {
-		return fail(http.StatusInternalServerError, err)
-	}
 	// Resolve flavor to apply default CPU and memory
 	flavor, err := resolveFlavor(spanCtx, h.Config, metadata, data.Pod.Spec.Containers)
 	if err != nil {
 		log.G(h.Ctx).Error("Failed to resolve flavor: ", err)
+		return fail(http.StatusInternalServerError, err)
+	}
+	// With RunJobsAsPodUser, a pod that cannot run as its own user is refused
+	// before anything is written for it.
+	if _, err := jobUserFor(spanCtx, h.Config, data.Pod, flavor); err != nil {
+		var jue *jobUserError
+		if errors.As(err, &jue) && jue.badRequest {
+			return fail(http.StatusBadRequest, err)
+		}
+		return fail(http.StatusInternalServerError, err)
+	}
+	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		return fail(http.StatusInternalServerError, err)
 	}
 

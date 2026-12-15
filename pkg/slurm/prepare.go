@@ -1376,17 +1376,7 @@ func produceSLURMScript(
 
 	// RFC requirement: Set directory ownership if UID is configured
 	// This will be applied after files are created to ensure proper ownership
-	var jobUID *int64
-	if config.DefaultUID != nil {
-		jobUID = config.DefaultUID
-	}
-	if flavor != nil && flavor.UID != nil {
-		jobUID = flavor.UID
-	}
-	if pod.Spec.SecurityContext != nil && pod.Spec.SecurityContext.RunAsUser != nil && *pod.Spec.SecurityContext.RunAsUser >= 0 {
-		uid := *pod.Spec.SecurityContext.RunAsUser
-		jobUID = &uid
-	}
+	jobUID := resolveJobUID(config, pod, flavor)
 
 	postfix := ""
 

@@ -277,6 +277,15 @@ func NewSlurmConfig() (SlurmConfig, error) {
 			log.G(context.Background()).Infof("Default UID set to: %d (jobs will run as this user unless overridden by pod securityContext)", *SlurmConfigInst.DefaultUID)
 		}
 
+		if SlurmConfigInst.MinUID != nil && *SlurmConfigInst.MinUID < 0 {
+			err := fmt.Errorf("MinUID cannot be negative (got %d)", *SlurmConfigInst.MinUID)
+			log.G(context.Background()).Error(err)
+			return SlurmConfig{}, err
+		}
+		if SlurmConfigInst.RunJobsAsPodUser {
+			log.G(context.Background()).Infof("Jobs run as the pod's own user, UID %d or above", SlurmConfigInst.minUID())
+		}
+
 		if SlurmConfigInst.SocketDirRoot != "" {
 			SlurmConfigInst.SocketDirRoot, err = validateSocketDirRoot(SlurmConfigInst.SocketDirRoot)
 			if err != nil {
