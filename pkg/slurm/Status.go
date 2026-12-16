@@ -197,13 +197,21 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 
 			if checkIfJidExists(spanCtx, (h.JIDs), uid) {
 				// Eg of output: "R 0"
-				shell := exec.ExecTask{
-					Command: h.Config.Squeuepath,
-					Args:    squeueStatusArgs((*h.JIDs)[uid].JID),
-					// true to be able to add prefix to squeue, but this is ugly
-					Shell: true,
+				// squeue runs as the job's user with RunJobsAsPodUser: with
+				// PrivateData=jobs, only that user sees the job. Shell is used
+				// to be able to add a prefix to squeue.
+				var execReturn exec.ExecResult
+				user, err := lookupRecordedUser(spanCtx, h.Config, (*h.JIDs)[uid])
+				if err == nil {
+					execReturn, err = runShellCommand(spanCtx, user, "", h.Config.Squeuepath, squeueStatusArgs((*h.JIDs)[uid].JID)...)
 				}
-				execReturn, _ := shell.Execute()
+				if err != nil && h.Config.RunJobsAsPodUser {
+					// The user was not found or squeue could not start as the
+					// user: read the status from the files, as when squeue
+					// fails. Without the switch, such an error is ignored as
+					// before.
+					execReturn = exec.ExecResult{Stderr: err.Error()}
+				}
 				timeNow = time.Now()
 
 				// log.G(h.Ctx).Info("Pod: " + jid.PodUID + " | JID: " + jid.JID)
