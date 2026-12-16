@@ -123,7 +123,7 @@ func readFromDirectly(path string, offset, limit int64) ([]byte, int64, error) {
 }
 
 // runHelperAsUser runs script through bash -c with args as r.user (see
-// commandAsUser) and returns what it printed. It runs in "/", which every user
+// setCommandUser) and returns what it printed. It runs in "/", which every user
 // may enter. Each script gets the file as "$1" and checks "test -e" first,
 // exiting 3 for a missing file: exit code 3 becomes an fs.ErrNotExist error for
 // path, so a missing file is told apart without reading error texts.
@@ -131,7 +131,8 @@ func (r podFileReader) runHelperAsUser(path, script string, args ...string) ([]b
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // e.g. a hung network filesystem
 	defer cancel()
 	// "bash -c script name args...": name becomes $0, args become $1, $2, ...
-	cmd := commandAsUser(ctx, r.user, "/bin/bash", append([]string{"-c", script, "interlink-read-as-user"}, args...)...)
+	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{"-c", script, "interlink-read-as-user"}, args...)...)
+	setCommandUser(cmd, r.user)
 	cmd.Dir = "/"
 	out, err := cmd.Output()
 	if err == nil {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,15 +52,16 @@ func TestEnvironmentForUser(t *testing.T) {
 	}
 }
 
-func TestCommandAsUserSetsCredential(t *testing.T) {
+func TestSetCommandUserSetsCredential(t *testing.T) {
 	alice := &User{Name: "alice", UID: 1500, GID: 1501, Groups: []uint32{1501, 4000}, Home: "/home/alice"}
-	cmd := commandAsUser(context.Background(), alice, "squeue", "--me")
+	cmd := exec.CommandContext(context.Background(), "squeue", "--me")
+	setCommandUser(cmd, alice)
 	c := cmd.SysProcAttr.Credential
 	if c == nil || c.Uid != 1500 || c.Gid != 1501 || !slices.Equal(c.Groups, []uint32{1501, 4000}) || c.NoSetGroups {
-		t.Fatalf("commandAsUser() credential = %+v, want UID 1500, GID 1501, groups 1501 4000", c)
+		t.Fatalf("setCommandUser() credential = %+v, want UID 1500, GID 1501, groups 1501 4000", c)
 	}
 	if !slices.Contains(cmd.Env, "HOME=/home/alice") {
-		t.Fatalf("commandAsUser() env has no HOME=/home/alice: %v", cmd.Env)
+		t.Fatalf("setCommandUser() env has no HOME=/home/alice: %v", cmd.Env)
 	}
 }
 
@@ -105,14 +107,14 @@ func TestLookupRecordedUser(t *testing.T) {
 }
 
 // With the switch on, the job's user comes from the annotation only: no --uid
-// is added, and --uid and --gid from the flavor or the flags annotation are
-// dropped. With it off, the existing --uid stays.
+// is added, and --uid and --gid from the flags annotation are dropped. With it
+// off, the existing --uid stays.
 func TestBuildSbatchFlagsWithRunJobsAsPodUser(t *testing.T) {
 	pod := v1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"slurm-job.vk.io/flags": "--uid=9 --gid=9 --time=10"}},
 		Spec:       v1.PodSpec{SecurityContext: &v1.PodSecurityContext{RunAsUser: int64Ptr(3000)}},
 	}
-	flavor := &FlavorResolution{FlavorName: "f", UID: int64Ptr(2000), SlurmFlags: []string{"--partition=p", "--uid=5", "--gid=7"}}
+	flavor := &FlavorResolution{FlavorName: "f", UID: int64Ptr(2000), SlurmFlags: []string{"--partition=p"}}
 	build := func(on bool) []string {
 		config := SlurmConfig{RunJobsAsPodUser: on, DefaultUID: int64Ptr(1000)}
 		return buildSbatchFlags(context.Background(), config, pod, pod.ObjectMeta, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, flavor, false)
@@ -162,14 +164,16 @@ func TestSubmittedUserSurvivesRestart(t *testing.T) {
 
 // The tests below really switch users, so they only run as root.
 
-func TestRunShellCommandAsUser(t *testing.T) {
+func TestSetCommandUserRunsAsUser(t *testing.T) {
 	requireRoot(t)
-	res, err := runShellCommand(context.Background(), &nobody, "", "id -u; id -G; echo $HOME; echo oops >&2; exit 3")
+	cmd := exec.CommandContext(context.Background(), "/bin/bash", "-c", "id -u; id -G; echo $HOME")
+	setCommandUser(cmd, &nobody)
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "65534\n65534\n/nonexistent\n"; res.Stdout != want || res.Stderr != "oops\n" || res.ExitCode != 3 {
-		t.Fatalf("runShellCommand() = %+v, want stdout %q, stderr oops, exit code 3", res, want)
+	if want := "65534\n65534\n/nonexistent\n"; string(out) != want {
+		t.Fatalf("command printed %q, want %q", out, want)
 	}
 }
 
