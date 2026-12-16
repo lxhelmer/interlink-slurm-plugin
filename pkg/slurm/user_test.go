@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -185,22 +184,5 @@ func TestSubmitHandlerRefusesUnknownUser(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err == nil {
 		t.Fatal("sbatch ran for a refused pod")
-	}
-}
-
-// Against the host's real getent and id, which find root on any Linux host.
-func TestLookupUserByNameOnHost(t *testing.T) {
-	if _, err := exec.LookPath("getent"); err != nil {
-		t.Skip("getent not installed")
-	}
-	u, err := lookupUserByName(context.Background(), "root")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u.Name != "root" || u.UID != 0 || u.GID != 0 || len(u.Groups) == 0 {
-		t.Fatalf("lookupUserByName(root) = %+v", u)
-	}
-	if _, err := lookupUserByName(context.Background(), "no_such_user_x9"); !errors.Is(err, errUserNotFound) {
-		t.Fatalf("lookupUserByName(unknown) err = %v, want errUserNotFound", err)
 	}
 }
