@@ -19,7 +19,7 @@ import (
 // With RunJobsAsPodUser off it has no user and writes them directly, as the
 // plugin always did. With the switch on it has the pod's user and does each
 // change through a short helper command (/bin/sh with mkdir, cat, chmod, rm,
-// find) that runs as that user (commandAsUser): the work dir is in the user's
+// find) that runs as that user (setCommandUser): the work dir is in the user's
 // home, which the plugin's own service user may not open, and what the helper
 // creates belongs to the user. Starting a process as another user needs
 // cap_setuid and cap_setgid on the plugin binary.
@@ -161,14 +161,15 @@ func (w podFileWriter) ListTree(dir string) ([]treeEntry, error) {
 	return entries, nil
 }
 
-// runHelperAsUser runs script with args as w.user (see commandAsUser), with
+// runHelperAsUser runs script with args as w.user (see setCommandUser), with
 // stdin as its input, and returns what it printed. It runs in "/", which every
 // user may enter. Exit code 3 becomes an fs.ErrNotExist error for path.
 func (w podFileWriter) runHelperAsUser(path, script string, stdin []byte, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // e.g. a hung network filesystem
 	defer cancel()
 	// "sh -c script name args...": name becomes $0, args become $1, $2, ...
-	cmd := commandAsUser(ctx, w.user, "/bin/sh", append([]string{"-c", script, "interlink-write-as-user"}, args...)...)
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, "interlink-write-as-user"}, args...)...)
+	setCommandUser(cmd, w.user)
 	cmd.Dir = "/"
 	cmd.Stdin = bytes.NewReader(stdin)
 	out, err := cmd.Output()
