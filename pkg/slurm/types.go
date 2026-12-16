@@ -87,6 +87,15 @@ type SlurmConfig struct {
 	Flavors                   map[string]FlavorConfig `yaml:"Flavors"`
 	DefaultFlavor             string                  `yaml:"DefaultFlavor"`
 	DefaultUID                *int64                  `yaml:"DefaultUID"` // Optional default User ID for all jobs (RFC: https://github.com/interlink-hq/interlink-slurm-plugin/discussions/58)
+	// RunJobsAsPodUser runs each pod's job as the user its slurm-job.vk.io/user
+	// annotation names (a user name), looked up through NSS so that LDAP
+	// accounts are found. A pod without the annotation, naming no user, or whose
+	// user's UID is below MinUID is refused. The plugin trusts the annotation:
+	// the cluster must control who sets it. Default false.
+	RunJobsAsPodUser bool `yaml:"RunJobsAsPodUser"`
+	// MinUID is the lowest UID a pod may run as when RunJobsAsPodUser is on.
+	// Unset => 1000 (DefaultMinUID).
+	MinUID *int64 `yaml:"MinUID"`
 	// Taints is an optional list of Kubernetes taints that this plugin will advertise
 	// on the virtual node via the ping response.  The VK (interLink#516) replaces the
 	// node's non-system taints with this list on every heartbeat.
