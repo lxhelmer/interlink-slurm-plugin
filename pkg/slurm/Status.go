@@ -199,35 +199,27 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 
 			if checkIfJidExists(spanCtx, (h.JIDs), uid) {
 				// Eg of output: "R 0"
-				// squeue runs as the job's user with RunJobsAsPodUser: with
-				// PrivateData=jobs, only that user sees the job. Shell is used
+				// The same bash -c that go-execute's ExecTask with Shell ran,
 				// to be able to add a prefix to squeue.
-				var execReturn exec.ExecResult
+				cmd := osexec.CommandContext(spanCtx, "/bin/bash", "-c", h.Config.Squeuepath+" "+strings.Join(squeueStatusArgs((*h.JIDs)[uid].JID), " ")) //nolint:gosec // squeue from the site config, the job ID is numeric
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				// user is nil unless RunJobsAsPodUser is on: then squeue runs as
+				// the job's user, as with PrivateData=jobs only it sees the job.
 				user, err := lookupRecordedUser(spanCtx, h.Config, (*h.JIDs)[uid])
-				switch {
-				case err != nil:
-					// The user is gone or below MinUID: read the status from
-					// the files, as when squeue fails.
-					execReturn.Stderr = err.Error()
-				case user == nil:
-					shell := exec.ExecTask{
-						Command: h.Config.Squeuepath,
-						Args:    squeueStatusArgs((*h.JIDs)[uid].JID),
-						Shell:   true,
-					}
-					execReturn, _ = shell.Execute()
-				default:
-					cmd := osexec.CommandContext(spanCtx, "/bin/bash", "-c", h.Config.Squeuepath+" "+strings.Join(squeueStatusArgs((*h.JIDs)[uid].JID), " "))
+				if user != nil {
 					setCommandUser(cmd, user)
-					var stdout, stderr bytes.Buffer
-					cmd.Stdout, cmd.Stderr = &stdout, &stderr
-					var exitErr *osexec.ExitError
-					if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
-						// Not started as the user: as when squeue fails.
-						stderr.WriteString(err.Error())
-					}
-					execReturn = exec.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 				}
+				if err == nil {
+					err = cmd.Run()
+				}
+				var exitErr *osexec.ExitError
+				if err != nil && !errors.As(err, &exitErr) {
+					// The user is gone or squeue did not start: read the
+					// status from the files, as when squeue fails.
+					stderr.WriteString(err.Error())
+				}
+				execReturn := exec.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 				timeNow = time.Now()
 
 				// log.G(h.Ctx).Info("Pod: " + jid.PodUID + " | JID: " + jid.JID)
