@@ -18,7 +18,7 @@ import (
 //
 // With RunJobsAsPodUser off it has no user and reads them directly, as the
 // plugin always did. With the switch on it has the pod's user and reads each file
-// through a short helper command (/bin/sh with cat, test, stat, tail, head) that
+// through a short helper command (bash with cat, test, stat, tail, head) that
 // runs as that user: the plugin's own service user may not open the user's
 // folders. Starting a process as another user needs cap_setuid and cap_setgid on
 // the plugin binary.
@@ -31,23 +31,6 @@ type podFileReader struct {
 	userLookupErr error
 }
 
-// The helper scripts, run with /bin/sh, each getting the file as "$1". "test -e"
-// is checked first and exits 3 for a missing file, so that a missing file is
-// told apart from any other failure by exit code alone, without reading error texts.
-const (
-	checkExistsScript = `test -e "$1" || exit 3`
-	readFileScript    = `test -e "$1" || exit 3; exec cat -- "$1"`
-	// readFromScript prints the offset it reads from on the first line ("0" when
-	// the file shrank below the asked offset $2, i.e. it was truncated), then at
-	// most $3 bytes of the file from that offset.
-	readFromScript = `test -e "$1" || exit 3
-size=$(stat -c %s -- "$1") || exit 1
-offset=$2
-if [ "$size" -lt "$offset" ]; then offset=0; fi
-echo "$offset"
-tail -c +$((offset + 1)) -- "$1" | head -c "$3"`
-)
-
 // ReadFile returns the content of the file at path, like os.ReadFile. A missing
 // file gives an error for which errors.Is(err, fs.ErrNotExist) and os.IsNotExist
 // are true.
@@ -58,7 +41,7 @@ func (r podFileReader) ReadFile(path string) ([]byte, error) {
 	if r.user == nil {
 		return os.ReadFile(path) //nolint:gosec // the pod's own files
 	}
-	return r.runHelperAsUser(path, readFileScript, path)
+	return r.runHelperAsUser(path, `test -e "$1" || exit 3; exec cat -- "$1"`, path)
 }
 
 // CheckExists returns nil when a file exists at path, and an error for which
@@ -72,7 +55,7 @@ func (r podFileReader) CheckExists(path string) error {
 		_, err := os.Stat(path) //nolint:gosec // the pod's own files
 		return err
 	}
-	_, err := r.runHelperAsUser(path, checkExistsScript, path)
+	_, err := r.runHelperAsUser(path, `test -e "$1" || exit 3`, path)
 	return err
 }
 
@@ -87,7 +70,15 @@ func (r podFileReader) ReadFrom(path string, offset, limit int64) ([]byte, int64
 	if r.user == nil {
 		return readFromDirectly(path, offset, limit)
 	}
-	out, err := r.runHelperAsUser(path, readFromScript, path, strconv.FormatInt(offset, 10), strconv.FormatInt(limit, 10))
+	// The script prints the offset it reads from on the first line ("0" when the
+	// file shrank below the asked offset $2, i.e. it was truncated), then at most
+	// $3 bytes of the file from that offset.
+	out, err := r.runHelperAsUser(path, `test -e "$1" || exit 3
+size=$(stat -c %s -- "$1") || exit 1
+offset=$2
+if [ "$size" -lt "$offset" ]; then offset=0; fi
+echo "$offset"
+tail -c +$((offset + 1)) -- "$1" | head -c "$3"`, path, strconv.FormatInt(offset, 10), strconv.FormatInt(limit, 10))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, offset, nil
 	}
@@ -131,14 +122,16 @@ func readFromDirectly(path string, offset, limit int64) ([]byte, int64, error) {
 	return data, offset + int64(len(data)), err
 }
 
-// runHelperAsUser runs script with args as r.user (see commandAsUser) and
-// returns what it printed. It runs in "/", which every user may enter. Exit
-// code 3 (the script found no file) becomes an fs.ErrNotExist error for path.
+// runHelperAsUser runs script through bash -c with args as r.user (see
+// commandAsUser) and returns what it printed. It runs in "/", which every user
+// may enter. Each script gets the file as "$1" and checks "test -e" first,
+// exiting 3 for a missing file: exit code 3 becomes an fs.ErrNotExist error for
+// path, so a missing file is told apart without reading error texts.
 func (r podFileReader) runHelperAsUser(path, script string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // e.g. a hung network filesystem
 	defer cancel()
-	// "sh -c script name args...": name becomes $0, args become $1, $2, ...
-	cmd := commandAsUser(ctx, r.user, "/bin/sh", append([]string{"-c", script, "interlink-read-as-user"}, args...)...)
+	// "bash -c script name args...": name becomes $0, args become $1, $2, ...
+	cmd := commandAsUser(ctx, r.user, "/bin/bash", append([]string{"-c", script, "interlink-read-as-user"}, args...)...)
 	cmd.Dir = "/"
 	out, err := cmd.Output()
 	if err == nil {

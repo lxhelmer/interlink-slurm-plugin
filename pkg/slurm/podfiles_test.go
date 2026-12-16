@@ -10,20 +10,14 @@ import (
 	"testing"
 )
 
-// writeTestFile writes content to path with mode perm, or fails the test.
-func writeTestFile(t *testing.T, path, content string, perm os.FileMode) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), perm); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestPodFileReaderWithoutUser checks that with no user (RunJobsAsPodUser off)
 // the files are read directly, as before.
 func TestPodFileReaderWithoutUser(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "run-main.out")
-	writeTestFile(t, logPath, "hello", 0o600)
+	if err := os.WriteFile(logPath, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	missingPath := filepath.Join(dir, "missing")
 	files := podFileReader{}
 
@@ -66,13 +60,17 @@ func TestPodFileReaderAsUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	rootOnlyPath := filepath.Join(root, "rootOnly")
-	writeTestFile(t, rootOnlyPath, "secret", 0o600)
+	if err := os.WriteFile(rootOnlyPath, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	userDir := filepath.Join(root, "userDir")
 	if err := os.Mkdir(userDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(userDir, "run-main.out")
-	writeTestFile(t, logPath, "hello", 0o600)
+	if err := os.WriteFile(logPath, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range []string{userDir, logPath} {
 		if err := os.Chown(p, nobodyID, nobodyID); err != nil {
 			t.Fatal(err)
@@ -131,7 +129,9 @@ func TestPodFileReaderAsUser(t *testing.T) {
 // be found, nothing is read, not even as the plugin's own user.
 func TestPodFileReaderWithUserLookupError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run-main.out")
-	writeTestFile(t, path, "hello", 0o600)
+	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	lookupErr := errors.New("sssd is down")
 	files := podFileReader{userLookupErr: lookupErr}
 
