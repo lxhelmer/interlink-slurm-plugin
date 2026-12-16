@@ -5,8 +5,8 @@ sidebar_position: 5
 # Running each pod's job as its own user
 
 With `RunJobsAsPodUser` on, the plugin submits every pod's Slurm job as a Linux user
-known to the Slurm cluster, not as the account the plugin runs as. Slurm accounting, file ownership and filesystem permissions are then
-those of that user.
+known to the Slurm cluster, not as the account the plugin runs as. Slurm accounting,
+file ownership and filesystem permissions are then those of that user.
 
 :::caution Work in progress
 This feature is being built in steps. Checking the user (the configuration, the
