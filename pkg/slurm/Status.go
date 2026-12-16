@@ -182,6 +182,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		podDirs := make(map[string]string, len(stale))
+		podFileReaders := make(map[string]podFileReader, len(stale))
 		for _, pod := range stale {
 			containerStatuses := []v1.ContainerStatus{}
 			uid := string(pod.UID)
@@ -194,6 +195,8 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 				path = jid.WorkDir
 			}
 			podDirs[uid] = path
+			// A pod without a job yet has its files read directly.
+			files := podFileReader{}
 
 			if checkIfJidExists(spanCtx, (h.JIDs), uid) {
 				// Eg of output: "R 0"
@@ -202,6 +205,9 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 				// to be able to add a prefix to squeue.
 				var execReturn exec.ExecResult
 				user, err := lookupRecordedUser(spanCtx, h.Config, (*h.JIDs)[uid])
+				// With RunJobsAsPodUser, the job's files are read as its user too.
+				files = podFileReader{user: user, userLookupErr: err}
+				podFileReaders[uid] = files
 				if err == nil {
 					execReturn, err = runShellCommand(spanCtx, user, "", h.Config.Squeuepath, squeueStatusArgs((*h.JIDs)[uid].JID)...)
 				}
@@ -221,15 +227,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					log.G(h.Ctx).Error(sessionContextMessage, "ERR: ", execReturn.Stderr)
 					for _, ct := range pod.Spec.Containers {
 						log.G(h.Ctx).Info(sessionContextMessage, "getting exit status from  "+path+"/run-"+ct.Name+".status")
-						file, err := os.Open(path + "/run-" + ct.Name + ".status")
-						if err != nil {
-							statusCode = http.StatusInternalServerError
-							h.handleError(spanCtx, w, statusCode, fmt.Errorf(sessionContextMessage+"unable to retrieve container status: %s", err))
-							log.G(h.Ctx).Error()
-							return
-						}
-						defer file.Close()
-						statusb, err := io.ReadAll(file)
+						statusb, err := files.ReadFile(path + "/run-" + ct.Name + ".status")
 						if err != nil {
 							statusCode = http.StatusInternalServerError
 							h.handleError(spanCtx, w, statusCode, fmt.Errorf(sessionContextMessage+"unable to read container status: %s", err))
@@ -289,7 +287,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -313,7 +311,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							// container already ended is reported Terminated on its own pod.
 							// Non-gang pods skip this and keep the unchanged Running report.
 							if (*h.JIDs)[uid].Gang {
-								if exitCode, terminated, rerr := readMemberContainerExitCode(path, ct.Name); rerr == nil && terminated {
+								if exitCode, terminated, rerr := readMemberContainerExitCode(files, path, ct.Name); rerr == nil && terminated {
 									containerStatuses = append(containerStatuses, v1.ContainerStatus{
 										Name: ct.Name,
 										State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{
@@ -328,7 +326,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 
 							// Check probe status for container readiness
-							readinessCount, _, startupCount, err := loadProbeMetadata(path, ct.Name)
+							readinessCount, _, startupCount, err := loadProbeMetadata(files, path, ct.Name)
 							isReady := true
 							if err != nil {
 								log.G(h.Ctx).Debug("Failed to load probe metadata for container ", ct.Name, ": ", err)
@@ -336,8 +334,8 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 								// Container is ready only if:
 								// 1. Startup probes have completed (or none configured), AND
 								// 2. Readiness probes have succeeded (or none configured)
-								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, path, ct.Name, startupCount)
-								readinessOK := checkContainerReadiness(spanCtx, h.Config, path, ct.Name, readinessCount)
+								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, files, path, ct.Name, startupCount)
+								readinessOK := checkContainerReadiness(spanCtx, h.Config, files, path, ct.Name, readinessCount)
 								isReady = startupComplete && readinessOK
 							}
 
@@ -347,7 +345,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						resp = append(resp, commonIL.PodStatus{PodName: pod.Name, PodUID: string(pod.UID), PodNamespace: pod.Namespace, Containers: containerStatuses})
 					case "F":
 						// patch to fix Leonardo temporary F status after submit
-						_, err := os.Stat(path + "/FinishedAt.time")
+						err := files.CheckExists(path + "/FinishedAt.time")
 						if (*h.JIDs)[uid].EndTime.IsZero() && errors.Is(err, os.ErrNotExist) {
 							(*h.JIDs)[uid].EndTime = timeNow
 							if err := os.WriteFile(path+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
@@ -357,7 +355,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -383,7 +381,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -412,7 +410,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							// scancel. Non-gang pods (Gang=false) never enter this block, so
 							// the single-pod Running behaviour below is byte-for-byte unchanged.
 							if (*h.JIDs)[uid].Gang {
-								if exitCode, terminated, rerr := readMemberContainerExitCode(path, ct.Name); rerr == nil && terminated {
+								if exitCode, terminated, rerr := readMemberContainerExitCode(files, path, ct.Name); rerr == nil && terminated {
 									if (*h.JIDs)[uid].StartTime.IsZero() {
 										(*h.JIDs)[uid].StartTime = timeNow
 									}
@@ -430,7 +428,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 
 							// Check probe status for container readiness
-							readinessCount, livenessCount, startupCount, err := loadProbeMetadata(path, ct.Name)
+							readinessCount, livenessCount, startupCount, err := loadProbeMetadata(files, path, ct.Name)
 							isReady := false
 							if err != nil {
 								log.G(h.Ctx).Debug("Failed to load probe metadata for container ", ct.Name, ": ", err)
@@ -438,9 +436,9 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 								// Container is ready only if:
 								// 1. Startup probes have completed (or none configured), AND
 								// 2. Readiness probes have succeeded (or none configured)
-								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, path, ct.Name, startupCount)
-								readinessOK := checkContainerReadiness(spanCtx, h.Config, path, ct.Name, readinessCount)
-								livenessOK := checkContainerLiveness(spanCtx, h.Config, path, ct.Name, livenessCount)
+								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, files, path, ct.Name, startupCount)
+								readinessOK := checkContainerReadiness(spanCtx, h.Config, files, path, ct.Name, readinessCount)
+								livenessOK := checkContainerLiveness(spanCtx, h.Config, files, path, ct.Name, livenessCount)
 								isReady = startupComplete && readinessOK && livenessOK
 
 								log.G(h.Ctx).Debugf("%sContainer %s: startupComplete=%v, readinessOK=%v, liveneessOK=%v, isReady=%v", sessionContextMessage, ct.Name, startupComplete, readinessOK, livenessOK, isReady)
@@ -472,7 +470,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -497,7 +495,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						log.G(h.Ctx).Infof("%sSLURM job %s reached time limit (pod %s/%s); reporting containers as terminated",
 							sessionContextMessage, (*h.JIDs)[uid].JID, pod.Namespace, pod.Name)
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -518,7 +516,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -537,7 +535,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -578,7 +576,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				dir = h.Config.DataRootFolder + resp[i].PodNamespace + "-" + resp[i].PodUID
 			}
-			resp[i].NodeName = readComputeNode(dir)
+			resp[i].NodeName = readComputeNode(podFileReaders[resp[i].PodUID], dir)
 			if resp[i].NodeName != "" {
 				resp[i].SocketDir = socketDirFor(h.Config.SocketDirRoot, resp[i].PodUID)
 			}

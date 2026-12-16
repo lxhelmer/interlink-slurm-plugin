@@ -2360,12 +2360,12 @@ func failedJobExitCode(state string) (int32, bool) {
 }
 
 // getExitCode returns the exit code read from the .status file of a specific container and returns it as an int32 number
-func getExitCode(ctx context.Context, path string, ctName string, exitCodeMatch string, state string, sessionContextMessage string) (int32, error) {
+func getExitCode(ctx context.Context, files podFileReader, path string, ctName string, exitCodeMatch string, state string, sessionContextMessage string) (int32, error) {
 	statusFilePath := path + "/run-" + ctName + ".status"
-	exitCode, err := os.ReadFile(statusFilePath)
+	exitCode, err := files.ReadFile(statusFilePath)
 	if err != nil {
 		statusFilePath = path + "/init-" + ctName + ".status"
-		exitCode, err = os.ReadFile(statusFilePath)
+		exitCode, err = files.ReadFile(statusFilePath)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				// Case job terminated before the container script has the time to write status file (eg: canceled jobs).
