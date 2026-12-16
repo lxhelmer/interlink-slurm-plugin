@@ -4,9 +4,8 @@ sidebar_position: 5
 
 # Running each pod's job as its own user
 
-With `RunJobsAsPodUser` on, the plugin submits every pod's Slurm job as a real Linux
-user of the site (for example a university LDAP account), not as the account the
-plugin runs as. Slurm accounting, file ownership and filesystem permissions are then
+With `RunJobsAsPodUser` on, the plugin submits every pod's Slurm job as a Linux user
+known to the Slurm cluster, not as the account the plugin runs as. Slurm accounting, file ownership and filesystem permissions are then
 those of that user.
 
 :::caution Work in progress
@@ -52,7 +51,7 @@ The plugin checks every pod before it writes anything for it:
 | The annotation is not a user name, for example a number such as `"1234"` | Refused (HTTP 400). Only names are accepted, never UIDs. |
 | No such user exists | Refused (HTTP 400) |
 | The user's UID is below `MinUID` | Refused (HTTP 400) |
-| The lookup itself fails (for example LDAP is down) | HTTP 500, so the pod can be retried |
+| The lookup itself fails (for example the user directory does not answer) | HTTP 500, so the pod can be retried |
 
 When the switch is on, the annotation is the only thing that decides the user.
 `spec.securityContext.runAsUser`, a flavor's `UID` and `DefaultUID` are ignored.
@@ -71,11 +70,11 @@ each site.
 The plugin looks the user up the same way the login node does:
 
 - `getent passwd <name>` gives the UID, the primary group and the home directory.
-- `id -G <name>` gives every group the user belongs to, LDAP groups included.
+- `id -G <name>` gives every group the user belongs to.
 
-Both go through the node's name service (NSS), so accounts that exist only in LDAP,
-through `sssd` or `nslcd`, are found. Check on the login node that both commands
-answer for a real user before you turn the switch on:
+Both go through the node's name service (NSS), so users and groups are found wherever
+the node gets them from: local files or a directory service such as LDAP. Check on
+the login node that both commands answer for a real user before you turn the switch on:
 
 ```bash
 getent passwd alice
