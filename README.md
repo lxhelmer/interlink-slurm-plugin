@@ -233,6 +233,7 @@ It is possible to specify Annotations when submitting Pods to the K8S cluster. A
 | slurm-job.vk.io/flavor | Used to explicitly select a flavor configuration (e.g., "gpu-nvidia", "high-io") |
 | slurm-job.vk.io/job-workdir | Used to specify a custom base directory for the job's working directory. The full path will be `<value>/<namespace>-<podUID>`. Job scripts, output files, and status files are written there. Log, status, and delete operations also use this path. Useful in conjunction with `--gid` to run jobs in a directory accessible by a specific group. |
 | slurm-job.vk.io/no-clean-workdir | When set to `"true"` and a custom `job-workdir` is in use, the job working directory is **not** removed when the pod is deleted. The plugin metadata directory (`DataRootFolder`) is still cleaned up. Useful when the job output must be preserved after pod deletion. |
+| slurm-job.vk.io/user | The user name (not a UID) the pod's job runs as when `RunJobsAsPodUser` is on. Required then: a pod without it is refused. Set it through an admission policy such as Kyverno, never by hand. See [Running each pod's job as its own user](docs/docs/tutorial-admins/05-run-jobs-as-users.md) |
 
 **Note**: To specify a custom User ID (UID) for SLURM jobs, use the Kubernetes standard `spec.securityContext.runAsUser` field in your pod specification (see UID Configuration section below).
 
@@ -346,6 +347,8 @@ spec:
 **RFC**: https://github.com/interlink-hq/interlink-slurm-plugin/discussions/58
 
 The SLURM plugin supports setting a custom User ID (UID) for SLURM jobs. This allows jobs to run as specific users, enabling proper file ownership, permission management, and user attribution for HPC resource accounting.
+
+> **Running jobs as real users:** with `RunJobsAsPodUser: true` the `slurm-job.vk.io/user` annotation decides the user instead, and everything in this section (`runAsUser`, flavor `UID`, `DefaultUID`) is ignored. See [Running each pod's job as its own user](docs/docs/tutorial-admins/05-run-jobs-as-users.md).
 
 #### How UID Works
 
@@ -535,6 +538,8 @@ building the docker image (`docker compose up -d --build --force-recreate` will 
 | GangTimeout | How long `/create` buffers an incomplete pod group before abandoning it, as a Go duration. Default `10m` |
 | SiteScriptPath | The site file of multi-pod jobs: its top level runs at the start of every one, its `<name>-launcher` functions start them. Default `/etc/interlink/site/site.sh` |
 | GPUFlag | How a pod's GPU request reaches Slurm: `gres` (`--gres=gpu:N`, the default), `gpus-per-node` or `gpus` |
+| RunJobsAsPodUser | true or false (the default). When true, each pod's job runs as the user its `slurm-job.vk.io/user` annotation names, and `runAsUser`, flavor `UID` and `DefaultUID` are ignored. See [Running each pod's job as its own user](docs/docs/tutorial-admins/05-run-jobs-as-users.md) |
+| MinUID | The lowest UID a pod's user may have when `RunJobsAsPodUser` is on. Default `1000` |
 
 ### :wrench: Environment Variables list
 
