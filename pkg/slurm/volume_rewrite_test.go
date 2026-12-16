@@ -30,7 +30,7 @@ func TestRemoveStaleFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := removeStaleFiles(dir, map[string][]byte{keptFile: nil, "sub/file": nil, "new": nil}); err != nil {
+	if err := removeStaleFiles(podFileWriter{}, dir, map[string][]byte{keptFile: nil, "sub/file": nil, "new": nil}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(dir)
@@ -47,7 +47,7 @@ func TestRemoveStaleFiles(t *testing.T) {
 	if sub, err := os.ReadDir(filepath.Join(dir, "sub")); err != nil || len(sub) != 1 || sub[0].Name() != "file" {
 		t.Errorf("left %v in sub, %v; want [file]", sub, err)
 	}
-	if err := removeStaleFiles(filepath.Join(dir, "missing"), nil); err != nil {
+	if err := removeStaleFiles(podFileWriter{}, filepath.Join(dir, "missing"), nil); err != nil {
 		t.Errorf("a missing folder: %v", err)
 	}
 }
@@ -62,7 +62,7 @@ func TestMountDataSimpleVolumeSharedByContainers(t *testing.T) {
 	span := trace.SpanFromContext(context.Background())
 	write := func(files map[string][]byte) {
 		t.Helper()
-		if _, _, err := mountDataSimpleVolume(context.Background(), singularityRuntime, &v1.Container{Name: testContainer}, dir, span, mount, files, 0, "projectedVolumeMaps", 0o644); err != nil {
+		if _, _, err := mountDataSimpleVolume(context.Background(), podFileWriter{}, singularityRuntime, &v1.Container{Name: testContainer}, dir, span, mount, files, 0, "projectedVolumeMaps", 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -109,7 +109,7 @@ func TestMountDataSimpleVolumeReadOnlyMode(t *testing.T) {
 	span := trace.SpanFromContext(context.Background())
 	file := filepath.Join(dir, "secrets", mount.Name, caCertFile)
 	for _, content := range []string{"one", "one", "two"} {
-		binds, _, err := mountDataSimpleVolume(context.Background(), singularityRuntime, &v1.Container{Name: testContainer}, dir, span, mount, map[string][]byte{caCertFile: []byte(content)}, 0, "secrets", 0o400)
+		binds, _, err := mountDataSimpleVolume(context.Background(), podFileWriter{}, singularityRuntime, &v1.Container{Name: testContainer}, dir, span, mount, map[string][]byte{caCertFile: []byte(content)}, 0, "secrets", 0o400)
 		if err != nil || len(binds) == 0 {
 			t.Fatalf("writing %q: binds %v, %v", content, binds, err)
 		}
@@ -131,7 +131,7 @@ func TestMountDataSimpleVolumeNestedPath(t *testing.T) {
 	mount := v1.VolumeMount{Name: saVolume, MountPath: saMountPoint}
 	span := trace.SpanFromContext(context.Background())
 	key := "sub/" + caCertFile
-	binds, _, err := mountDataSimpleVolume(context.Background(), singularityRuntime, &v1.Container{Name: testContainer}, dir, span, mount, map[string][]byte{key: []byte("nested")}, 0, "projectedVolumeMaps", 0o644)
+	binds, _, err := mountDataSimpleVolume(context.Background(), podFileWriter{}, singularityRuntime, &v1.Container{Name: testContainer}, dir, span, mount, map[string][]byte{key: []byte("nested")}, 0, "projectedVolumeMaps", 0o644)
 	if err != nil || len(binds) != 1 {
 		t.Fatalf("binds %v, %v", binds, err)
 	}
@@ -151,7 +151,7 @@ func TestMountDataSimpleVolumeFailedWrite(t *testing.T) {
 	mount := v1.VolumeMount{Name: saVolume, MountPath: saMountPoint}
 	span := trace.SpanFromContext(context.Background())
 	tooLong := strings.Repeat("x", 300) // over NAME_MAX, also for root
-	binds, _, err := mountDataSimpleVolume(context.Background(), singularityRuntime, &v1.Container{Name: testContainer}, t.TempDir(), span, mount, map[string][]byte{tooLong: []byte("nested")}, 0, "projectedVolumeMaps", 0o644)
+	binds, _, err := mountDataSimpleVolume(context.Background(), podFileWriter{}, singularityRuntime, &v1.Container{Name: testContainer}, t.TempDir(), span, mount, map[string][]byte{tooLong: []byte("nested")}, 0, "projectedVolumeMaps", 0o644)
 	if err == nil {
 		t.Fatalf("binds %v and no error, want the failed write", binds)
 	}

@@ -778,7 +778,7 @@ func TestPostStartHookEnrootJobScript(t *testing.T) {
 				postStartHook:  postStartTestHook(),
 				enrootEnv:      []string{"GROUP_VAR=1"},
 			}}
-			if _, err := produceSLURMScript(context.Background(), config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+			if _, err := produceSLURMScript(context.Background(), podFileWriter{}, config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 				t.Fatalf("produceSLURMScript() error: %v", err)
 			}
 
@@ -848,7 +848,7 @@ func TestPostStartHTTPGetHookEnrootJobScript(t *testing.T) {
 		containerImage: busyboxImage,
 		postStartHook:  &LifecycleHookSpec{Type: LifecycleHookTypeHTTPGet, HTTPGet: &LifecycleHTTPGetSpec{Scheme: "http", Host: "localhost", Port: 8080, Path: "/ready"}},
 	}}
-	if _, err := produceSLURMScript(context.Background(), config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+	if _, err := produceSLURMScript(context.Background(), podFileWriter{}, config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 		t.Fatalf("produceSLURMScript() error: %v", err)
 	}
 	logFile := filepath.Join(t.TempDir(), "log")
@@ -887,7 +887,7 @@ func TestPostStartHookSingularityJobScript(t *testing.T) {
 		containerImage: busyboxImage,
 		postStartHook:  postStartTestHook(),
 	}}
-	if _, err := produceSLURMScript(context.Background(), config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+	if _, err := produceSLURMScript(context.Background(), podFileWriter{}, config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 		t.Fatalf("produceSLURMScript() error: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(workDir, "job.sh"))
