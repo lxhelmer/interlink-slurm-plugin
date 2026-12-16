@@ -1692,7 +1692,9 @@ func produceSLURMScript(
 
 	// RFC requirement: Set file and directory ownership if UID is configured
 	// This allows the SLURM job to run as the specified user
-	if jobUID != nil {
+	// With RunJobsAsPodUser the files already belong to the pod's user, and
+	// runAsUser, the flavor's UID and DefaultUID play no part.
+	if jobUID != nil && !config.RunJobsAsPodUser {
 		uid := int(*jobUID)
 		gid := -1 // -1 means don't change group ownership
 
@@ -1903,8 +1905,9 @@ func scancelJob(ctx context.Context, config SlurmConfig, jid string) error {
 // removeJobFilesWithRetry removes a pod's on-disk dir, retrying once after a
 // short sleep because logs may still be open in follow mode. This is the SLOW
 // part of a delete (it can sleep 5s) and MUST run without any lock held.
-func removeJobFilesWithRetry(ctx context.Context, span trace.Span, podUID, jid, path string) error {
-	errFirstAttempt := os.RemoveAll(path)
+// user is the user the dir belongs to (removeWorkDir), nil for the plugin.
+func removeJobFilesWithRetry(ctx context.Context, span trace.Span, podUID, jid, path string, user *User) error {
+	errFirstAttempt := removeWorkDir(user, path)
 	span.SetAttributes(
 		attribute.String("delete.pod.uid", podUID),
 		attribute.String("delete.jid", jid),
@@ -1916,7 +1919,7 @@ func removeJobFilesWithRetry(ctx context.Context, span trace.Span, podUID, jid, 
 		// maximum after the loop period of 4s. So we ignore the error and attempt a second time after being sure the loop has ended.
 		time.Sleep(5 * time.Second)
 
-		errSecondAttempt := os.RemoveAll(path)
+		errSecondAttempt := removeWorkDir(user, path)
 		if errSecondAttempt != nil {
 			log.G(ctx).Error("Attempt 2 of deletion failed: ", errSecondAttempt)
 			span.AddEvent("Failed to delete SLURM Job " + jid + " for Pod " + podUID)
@@ -1940,14 +1943,14 @@ func removeJobFilesWithRetry(ctx context.Context, span trace.Span, podUID, jid, 
 // Delete handler instead calls the two halves separately (scancelDecideAndRemoveJID
 // under h.GangMu, then removeJobFilesWithRetry unlocked) so the 5s retry sleep
 // never stalls concurrent gang operations.
-func deleteContainer(ctx context.Context, config SlurmConfig, podUID string, jids *map[string]*JidStruct, path string) error {
+func deleteContainer(ctx context.Context, config SlurmConfig, podUID string, jids *map[string]*JidStruct, path string, user *User) error {
 	log.G(ctx).Info("- Deleting Job for pod " + podUID)
 	span := trace.SpanFromContext(ctx)
 	jid, err := scancelDecideAndRemoveJID(ctx, config, podUID, jids)
 	if err != nil {
 		return err
 	}
-	return removeJobFilesWithRetry(ctx, span, podUID, jid, path)
+	return removeJobFilesWithRetry(ctx, span, podUID, jid, path, user)
 }
 
 // enrootMount is the --mount argument of enroot start for host path src at dst. enroot reads

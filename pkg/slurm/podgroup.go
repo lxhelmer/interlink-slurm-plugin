@@ -174,7 +174,7 @@ func (h *SidecarHandler) createPodGroup(ctx context.Context, req PodGroupCreateR
 		for _, p := range rendered {
 			os.RemoveAll(p.filesPath)
 			if p.workDir != p.filesPath {
-				os.RemoveAll(p.workDir)
+				removeWorkDir(p.user, p.workDir)
 			}
 		}
 	}
