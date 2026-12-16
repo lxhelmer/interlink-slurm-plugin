@@ -802,7 +802,7 @@ func TestDeleteContainerWithoutJID(t *testing.T) {
 	}
 
 	JIDs := map[string]*JidStruct{}
-	err := deleteContainer(context.Background(), SlurmConfig{}, "11111111-2222-3333-4444-555555555555", &JIDs, podDir, nil)
+	err := deleteContainer(context.Background(), SlurmConfig{}, "11111111-2222-3333-4444-555555555555", &JIDs, podDir)
 	if err != nil {
 		t.Fatalf("deleteContainer returned an error for a pod with no job: %v", err)
 	}

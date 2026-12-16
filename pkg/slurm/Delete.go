@@ -60,14 +60,6 @@ func (h *SidecarHandler) StopHandler(w http.ResponseWriter, r *http.Request) {
 	// Resolve the job working directory.
 	// Priority: 1) in-memory JIDs cache  2) pod annotation (handles wiped cache)
 	workDir := getJobWorkDir(h.Config, pod.Annotations, pod.Namespace, string(pod.UID))
-	// With RunJobsAsPodUser the work directory is in the home of the pod's user,
-	// and only that user can remove it.
-	podUser, podUserErr := resolvePodUser(spanCtx, h.Config, *pod)
-	if podUser != nil {
-		if dir, err := userWorkDir(*podUser, pod.Namespace, string(pod.UID)); err == nil {
-			workDir = dir
-		}
-	}
 	// Under GangMu: the deletes of a gang's members arrive together and remove
 	// their JIDs entries under it.
 	h.GangMu.Lock()
@@ -84,17 +76,8 @@ func (h *SidecarHandler) StopHandler(w http.ResponseWriter, r *http.Request) {
 	// and clean up the job directory.  When no-clean-workdir is set, only the
 	// metadata directory (filesPath) is removed; the job workdir is kept.
 	containerDeletePath := workDir
-	containerDeleteUser := podUser
 	if noCleanWorkDir {
 		containerDeletePath = filesPath
-		containerDeleteUser = nil
-	}
-	// Without its user the work directory cannot be removed: it is left in the
-	// user's home, and the pod is still deleted.
-	if podUserErr != nil {
-		log.G(h.Ctx).Warning("Leaving the work directory ", workDir, " of pod ", pod.Namespace, "/", pod.Name, ": ", podUserErr)
-		containerDeletePath = filesPath
-		containerDeleteUser = nil
 	}
 
 	// Split the delete so GangMu is held ONLY for the fast, must-be-consistent
@@ -113,7 +96,7 @@ func (h *SidecarHandler) StopHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Filesystem cleanup runs unlocked.
-	err = removeJobFilesWithRetry(spanCtx, span, string(pod.UID), jid, containerDeletePath, containerDeleteUser)
+	err = removeJobFilesWithRetry(spanCtx, span, string(pod.UID), jid, containerDeletePath)
 	if err != nil {
 		statusCode = http.StatusInternalServerError
 		h.handleError(spanCtx, w, statusCode, err)

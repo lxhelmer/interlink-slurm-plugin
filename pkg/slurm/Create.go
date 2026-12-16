@@ -90,9 +90,6 @@ type renderedPod struct {
 	isDefaultCPU    bool
 	isDefaultRAM    bool
 	flavor          *FlavorResolution
-	// user is the user the pod's job runs as, nil when RunJobsAsPodUser is off.
-	// The work directory belongs to it.
-	user *User
 }
 
 // createPod renders the pod's job script and submits it as one job, or buffers
@@ -160,7 +157,7 @@ func (h *SidecarHandler) createPod(spanCtx context.Context, data commonIL.Retrie
 		span.AddEvent("Failed to submit the SLURM Job")
 		os.RemoveAll(filesPath)
 		if workDir != filesPath {
-			removeWorkDir(rendered.user, workDir)
+			os.RemoveAll(workDir)
 		}
 		return CreateStruct{}, submitFailure(err)
 	}
@@ -169,12 +166,12 @@ func (h *SidecarHandler) createPod(spanCtx context.Context, data commonIL.Retrie
 	if err != nil {
 		os.RemoveAll(filesPath)
 		if workDir != filesPath {
-			removeWorkDir(rendered.user, workDir)
+			os.RemoveAll(workDir)
 		}
 		podUID := string(data.Pod.UID)
 		if h.JIDs != nil {
 			if _, ok := (*h.JIDs)[podUID]; ok {
-				if derr := deleteContainer(spanCtx, h.Config, podUID, h.JIDs, workDir, rendered.user); derr != nil {
+				if derr := deleteContainer(spanCtx, h.Config, podUID, h.JIDs, workDir); derr != nil {
 					log.G(h.Ctx).Error(derr)
 				}
 			} else {
@@ -212,21 +209,12 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 	}
 	// With RunJobsAsPodUser, a pod that cannot run as its own user is refused
 	// before anything is written for it.
-	podUser, err := resolvePodUser(spanCtx, h.Config, data.Pod)
-	if err != nil {
+	if _, err := resolvePodUser(spanCtx, h.Config, data.Pod); err != nil {
 		var rejection *resolvePodUserError
 		if errors.As(err, &rejection) && rejection.podAtFault {
 			return fail(http.StatusBadRequest, err)
 		}
 		return fail(http.StatusInternalServerError, err)
-	}
-	// The work directory of a pod with a user is in the user's home, and every
-	// file in it is written with the user's file rights (withUserFileAccess).
-	// The plugin's own files stay in filesPath.
-	if podUser != nil {
-		if workDir, err = userWorkDir(*podUser, data.Pod.Namespace, string(data.Pod.UID)); err != nil {
-			return fail(http.StatusInternalServerError, err)
-		}
 	}
 	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		return fail(http.StatusInternalServerError, err)
@@ -285,12 +273,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		resourceLimits.CPU = cpuLimit
 		resourceLimits.Memory = memoryLimit
 
-		var mounts string
-		err := withUserFileAccess(podUser, func() error {
-			var err error
-			mounts, err = prepareMounts(spanCtx, h.Config, &data, &container, workDir)
-			return err
-		})
+		mounts, err := prepareMounts(spanCtx, h.Config, &data, &container, workDir)
 		log.G(h.Ctx).Debug(mounts)
 		if err != nil {
 			os.RemoveAll(filesPath)
@@ -298,12 +281,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		}
 
 		// prepareEnvs creates a file in the working directory, that must exist. This is created at prepareMounts.
-		var envs []string
-		err = withUserFileAccess(podUser, func() error {
-			var err error
-			envs, err = prepareEnvs(spanCtx, h.Config, data, container, workDir)
-			return err
-		})
+		envs, err := prepareEnvs(spanCtx, h.Config, data, container, workDir)
 		if err != nil {
 			os.RemoveAll(filesPath)
 			return fail(http.StatusInternalServerError, err)
@@ -414,7 +392,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 
 	// If workDir differs from filesPath, ensure the working directory exists.
 	if workDir != filesPath {
-		if err = withUserFileAccess(podUser, func() error { return os.MkdirAll(workDir, os.ModePerm) }); err != nil {
+		if err = os.MkdirAll(workDir, os.ModePerm); err != nil {
 			log.G(h.Ctx).Error("Failed to create job working directory: ", err)
 			os.RemoveAll(filesPath)
 			return fail(http.StatusInternalServerError, err)
@@ -430,28 +408,48 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 
 	if data.JobScript == "" {
 		log.G(h.Ctx).Info("-- No custom job script provided, generating one...")
-		err = withUserFileAccess(podUser, func() error {
-			var err error
-			path, err = produceSLURMScript(spanCtx, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
-			return err
-		})
+		path, err = produceSLURMScript(spanCtx, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
 		if err != nil {
 			log.G(h.Ctx).Error(err)
 			os.RemoveAll(filesPath)
 			if workDir != filesPath {
-				removeWorkDir(podUser, workDir)
+				os.RemoveAll(workDir)
 			}
 			return nil, &createError{err: err, noReply: true}
 		}
 	} else {
 
-		jobScriptPath := workDir + "/jobScript.sh"
-		if err := withUserFileAccess(podUser, func() error { return writeJobScript(h.Ctx, jobScriptPath, data.JobScript) }); err != nil {
+		pathFile, err := createFile(workDir + "/jobScript.sh")
+		if err != nil {
+			log.G(h.Ctx).Error("Unable to create file ", workDir, "/jobScript.sh")
+			log.G(h.Ctx).Error(err)
 			span.AddEvent("Failed to submit the SLURM Job")
+			//os.RemoveAll(filesPath)
+			return fail(http.StatusInternalServerError, err)
+		}
+		defer pathFile.Close()
+
+		mode := os.FileMode(0770)
+
+		// Change the file mode
+		if err := os.Chmod(workDir+"/jobScript.sh", mode); err != nil {
+			panic(err)
+		}
+
+		_, err = pathFile.Write([]byte(data.JobScript))
+		if err != nil {
+			log.G(h.Ctx).Error("Unable to write to file ", workDir, "/jobScript.sh")
+			log.G(h.Ctx).Error(err)
+			span.AddEvent("Failed to submit the SLURM Job")
+			//os.RemoveAll(filesPath)
+			return fail(http.StatusInternalServerError, err)
+		}
+		if err := closeJobFile(pathFile); err != nil {
+			log.G(h.Ctx).Error("Unable to close file ", workDir, "/jobScript.sh: ", err)
 			return fail(http.StatusInternalServerError, err)
 		}
 		runtime_command_pod := append([]ContainerCommand{}, ContainerCommand{
-			runtimeCommand:   []string{jobScriptPath},
+			runtimeCommand:   []string{pathFile.Name()},
 			containerName:    "jobScript",
 			containerArgs:    []string{},
 			containerCommand: []string{},
@@ -462,16 +460,12 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 			containerImage:   "n/a",
 		})
 
-		err = withUserFileAccess(podUser, func() error {
-			var err error
-			path, err = produceSLURMScript(spanCtx, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
-			return err
-		})
+		path, err = produceSLURMScript(spanCtx, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
 		if err != nil {
 			log.G(h.Ctx).Error(err)
 			os.RemoveAll(filesPath)
 			if workDir != filesPath {
-				removeWorkDir(podUser, workDir)
+				os.RemoveAll(workDir)
 			}
 			return nil, &createError{err: err, noReply: true}
 		}
@@ -486,39 +480,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		isDefaultCPU:    isDefaultCPU,
 		isDefaultRAM:    isDefaultRam,
 		flavor:          flavor,
-		user:            podUser,
 	}, nil
-}
-
-// writeJobScript writes the job script a pod brings (RetrievedPodData.JobScript)
-// to path, which the generated job runs.
-func writeJobScript(ctx context.Context, path, script string) error {
-	pathFile, err := createFile(path)
-	if err != nil {
-		log.G(ctx).Error("Unable to create file ", path)
-		log.G(ctx).Error(err)
-		return err
-	}
-	defer pathFile.Close()
-
-	mode := os.FileMode(0770)
-
-	// Change the file mode
-	if err := os.Chmod(path, mode); err != nil {
-		panic(err)
-	}
-
-	_, err = pathFile.Write([]byte(script))
-	if err != nil {
-		log.G(ctx).Error("Unable to write to file ", path)
-		log.G(ctx).Error(err)
-		return err
-	}
-	if err := closeJobFile(pathFile); err != nil {
-		log.G(ctx).Error("Unable to close file ", path, ": ", err)
-		return err
-	}
-	return nil
 }
 
 // anyLimit reports whether one of containers sets a limit on resource.
