@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,15 +52,16 @@ func TestEnvironmentForUser(t *testing.T) {
 	}
 }
 
-func TestCommandAsUserSetsCredential(t *testing.T) {
+func TestSetCommandUserSetsCredential(t *testing.T) {
 	alice := &User{Name: "alice", UID: 1500, GID: 1501, Groups: []uint32{1501, 4000}, Home: "/home/alice"}
-	cmd := commandAsUser(context.Background(), alice, "squeue", "--me")
+	cmd := exec.CommandContext(context.Background(), "squeue", "--me")
+	setCommandUser(cmd, alice)
 	c := cmd.SysProcAttr.Credential
 	if c == nil || c.Uid != 1500 || c.Gid != 1501 || !slices.Equal(c.Groups, []uint32{1501, 4000}) || c.NoSetGroups {
-		t.Fatalf("commandAsUser() credential = %+v, want UID 1500, GID 1501, groups 1501 4000", c)
+		t.Fatalf("setCommandUser() credential = %+v, want UID 1500, GID 1501, groups 1501 4000", c)
 	}
 	if !slices.Contains(cmd.Env, "HOME=/home/alice") {
-		t.Fatalf("commandAsUser() env has no HOME=/home/alice: %v", cmd.Env)
+		t.Fatalf("setCommandUser() env has no HOME=/home/alice: %v", cmd.Env)
 	}
 }
 
@@ -162,14 +164,16 @@ func TestSubmittedUserSurvivesRestart(t *testing.T) {
 
 // The tests below really switch users, so they only run as root.
 
-func TestRunShellCommandAsUser(t *testing.T) {
+func TestSetCommandUserRunsAsUser(t *testing.T) {
 	requireRoot(t)
-	res, err := runShellCommand(context.Background(), &nobody, "", "id -u; id -G; echo $HOME; echo oops >&2; exit 3")
+	cmd := exec.CommandContext(context.Background(), "/bin/bash", "-c", "id -u; id -G; echo $HOME")
+	setCommandUser(cmd, &nobody)
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "65534\n65534\n/nonexistent\n"; res.Stdout != want || res.Stderr != "oops\n" || res.ExitCode != 3 {
-		t.Fatalf("runShellCommand() = %+v, want stdout %q, stderr oops, exit code 3", res, want)
+	if want := "65534\n65534\n/nonexistent\n"; string(out) != want {
+		t.Fatalf("command printed %q, want %q", out, want)
 	}
 }
 

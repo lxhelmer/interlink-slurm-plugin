@@ -1,12 +1,14 @@
 package slurm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	osexec "os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -202,15 +204,29 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 				// to be able to add a prefix to squeue.
 				var execReturn exec.ExecResult
 				user, err := lookupRecordedUser(spanCtx, h.Config, (*h.JIDs)[uid])
-				if err == nil {
-					execReturn, err = runShellCommand(spanCtx, user, "", h.Config.Squeuepath, squeueStatusArgs((*h.JIDs)[uid].JID)...)
-				}
-				if err != nil && h.Config.RunJobsAsPodUser {
-					// The user was not found or squeue could not start as the
-					// user: read the status from the files, as when squeue
-					// fails. Without the switch, such an error is ignored as
-					// before.
-					execReturn = exec.ExecResult{Stderr: err.Error()}
+				switch {
+				case err != nil:
+					// The user is gone or below MinUID: read the status from
+					// the files, as when squeue fails.
+					execReturn.Stderr = err.Error()
+				case user == nil:
+					shell := exec.ExecTask{
+						Command: h.Config.Squeuepath,
+						Args:    squeueStatusArgs((*h.JIDs)[uid].JID),
+						Shell:   true,
+					}
+					execReturn, _ = shell.Execute()
+				default:
+					cmd := osexec.CommandContext(spanCtx, "/bin/bash", "-c", h.Config.Squeuepath+" "+strings.Join(squeueStatusArgs((*h.JIDs)[uid].JID), " "))
+					setCommandUser(cmd, user)
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					var exitErr *osexec.ExitError
+					if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
+						// Not started as the user: as when squeue fails.
+						stderr.WriteString(err.Error())
+					}
+					execReturn = exec.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 				}
 				timeNow = time.Now()
 

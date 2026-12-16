@@ -1769,7 +1769,19 @@ func SLURMBatchSubmit(Ctx context.Context, config SlurmConfig, path string, user
 		// directory is not the user's to enter, and sbatch starts the job where
 		// it was submitted from unless the script says otherwise.
 		log.G(Ctx).Infof("- Submitting as user %s (UID %d)", user.Name, user.UID)
-		execReturn, err = runShellCommand(Ctx, user, filepath.Dir(path), config.Sbatchpath, path)
+		cmd := exec.CommandContext(Ctx, "/bin/bash", "-c", config.Sbatchpath+" "+path) //nolint:gosec // sbatch from the site config, path is the plugin's own
+		cmd.Dir = filepath.Dir(path)
+		setCommandUser(cmd, user)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err = cmd.Run()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			// sbatch ran and failed: its stderr says why, as without a user.
+			err = nil
+			execReturn.ExitCode = exitErr.ExitCode()
+		}
+		execReturn.Stdout, execReturn.Stderr = stdout.String(), stderr.String()
 	}
 	if err != nil {
 		log.G(Ctx).Error("Unable to create file " + path)
@@ -1941,7 +1953,8 @@ func scancelJob(ctx context.Context, config SlurmConfig, jid string, user *User)
 			return err
 		}
 	} else {
-		cmd := commandAsUser(ctx, user, config.Scancelpath, jid)
+		cmd := exec.CommandContext(ctx, config.Scancelpath, jid) //nolint:gosec // scancel from the site config, jid is the numeric job ID
+		setCommandUser(cmd, user)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			err = fmt.Errorf("scancel %s as user %s: %w: %s", jid, user.Name, err, strings.TrimSpace(string(out)))
 			log.G(ctx).Error(err)
