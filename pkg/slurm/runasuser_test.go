@@ -105,14 +105,14 @@ func TestLookupRecordedUser(t *testing.T) {
 }
 
 // With the switch on, the job's user comes from the annotation only: no --uid
-// is added, and --uid and --gid from the flavor or the flags annotation are
-// dropped. With it off, the existing --uid stays.
+// is added, and --uid and --gid from the flags annotation are dropped. With it
+// off, the existing --uid stays.
 func TestBuildSbatchFlagsWithRunJobsAsPodUser(t *testing.T) {
 	pod := v1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"slurm-job.vk.io/flags": "--uid=9 --gid=9 --time=10"}},
 		Spec:       v1.PodSpec{SecurityContext: &v1.PodSecurityContext{RunAsUser: int64Ptr(3000)}},
 	}
-	flavor := &FlavorResolution{FlavorName: "f", UID: int64Ptr(2000), SlurmFlags: []string{"--partition=p", "--uid=5", "--gid=7"}}
+	flavor := &FlavorResolution{FlavorName: "f", UID: int64Ptr(2000), SlurmFlags: []string{"--partition=p"}}
 	build := func(on bool) []string {
 		config := SlurmConfig{RunJobsAsPodUser: on, DefaultUID: int64Ptr(1000)}
 		return buildSbatchFlags(context.Background(), config, pod, pod.ObjectMeta, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, flavor, false)

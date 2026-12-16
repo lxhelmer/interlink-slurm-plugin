@@ -1220,38 +1220,22 @@ func buildSbatchFlags(
 
 	var sbatchFlagsFromArgo []string
 
-	// With RunJobsAsPodUser, sbatch runs as the pod's own user, which picks the
-	// job's user and groups: --uid and --gid, which only root may pass anyway,
-	// are dropped wherever they come from.
-	userAndGroupFromSbatch := func(source, flag string) bool {
-		if !config.RunJobsAsPodUser {
-			return false
-		}
-		if key := slurmFlagKey(flag); key == "--uid" || key == "--gid" {
-			log.G(Ctx).Warningf("Ignoring %s from %s: RunJobsAsPodUser is on, the job runs as the pod's user", key, source)
-			return true
-		}
-		return false
-	}
-
 	// Add flavor SLURM flags first (lowest priority)
 	if flavor != nil && len(flavor.SlurmFlags) > 0 {
 		log.G(Ctx).Infof("Applying %d SLURM flag(s) from flavor '%s'", len(flavor.SlurmFlags), flavor.FlavorName)
-		for _, flag := range flavor.SlurmFlags {
-			if !userAndGroupFromSbatch("flavor "+flavor.FlavorName, flag) {
-				sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, flag)
-			}
-		}
+		sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, flavor.SlurmFlags...)
 	}
 
 	// Then process annotation flags (higher priority)
 	if slurmFlags, ok := metadata.Annotations["slurm-job.vk.io/flags"]; ok {
 		annotationFlags := splitSlurmFlags(slurmFlags)
 		for _, annotationFlag := range annotationFlags {
-			if userAndGroupFromSbatch("the slurm-job.vk.io/flags annotation", annotationFlag) {
-				continue
-			}
 			switch slurmFlagKey(annotationFlag) {
+			case "--uid", "--gid":
+				if config.RunJobsAsPodUser {
+					log.G(Ctx).Info("Ignoring " + slurmFlagKey(annotationFlag) + " flag from annotations, since RunJobsAsPodUser is on")
+					continue
+				}
 			case "--cpus-per-task":
 				if !isDefaultCPU {
 					log.G(Ctx).Info("Ignoring --cpus-per-task flag from annotations, since it is set already")
