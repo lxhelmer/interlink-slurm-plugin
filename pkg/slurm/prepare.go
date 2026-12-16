@@ -1755,34 +1755,27 @@ func produceSLURMScript(
 // Returns the output of the sbatch command and the first encoundered error.
 func SLURMBatchSubmit(Ctx context.Context, config SlurmConfig, path string, user *User) (string, error) {
 	log.G(Ctx).Info("- Submitting Slurm job")
-	var execReturn exec2.ExecResult
-	var err error
-	if user == nil {
-		shell := exec2.ExecTask{
-			Command: "sh",
-			Args:    []string{"-c", "\"" + config.Sbatchpath + " " + path + "\""},
-			Shell:   true,
-		}
-		execReturn, err = shell.Execute()
-	} else {
-		// As the user, from the script's own directory: the plugin's working
-		// directory is not the user's to enter, and sbatch starts the job where
-		// it was submitted from unless the script says otherwise.
+	// The same bash -c "sh -c ..." that go-execute's ExecTask with Shell ran.
+	cmd := exec.CommandContext(Ctx, "/bin/bash", "-c", "sh -c \""+config.Sbatchpath+" "+path+"\"") //nolint:gosec // sbatch from the site config, path is the plugin's own
+	// user is nil unless RunJobsAsPodUser is on: then sbatch runs as the user,
+	// from the script's own directory, since the plugin's working directory is
+	// not the user's to enter and sbatch starts the job where it was submitted.
+	if user != nil {
 		log.G(Ctx).Infof("- Submitting as user %s (UID %d)", user.Name, user.UID)
-		cmd := exec.CommandContext(Ctx, "/bin/bash", "-c", config.Sbatchpath+" "+path) //nolint:gosec // sbatch from the site config, path is the plugin's own
-		cmd.Dir = filepath.Dir(path)
 		setCommandUser(cmd, user)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err = cmd.Run()
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			// sbatch ran and failed: its stderr says why, as without a user.
-			err = nil
-			execReturn.ExitCode = exitErr.ExitCode()
-		}
-		execReturn.Stdout, execReturn.Stderr = stdout.String(), stderr.String()
+		cmd.Dir = filepath.Dir(path)
 	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var execReturn exec2.ExecResult
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		// sbatch ran and failed: its stderr says why.
+		err = nil
+		execReturn.ExitCode = exitErr.ExitCode()
+	}
+	execReturn.Stdout, execReturn.Stderr = stdout.String(), stderr.String()
 	if err != nil {
 		log.G(Ctx).Error("Unable to create file " + path)
 		return "", err
@@ -1945,21 +1938,15 @@ func scancelDecideAndRemoveJID(ctx context.Context, config SlurmConfig, podUID s
 }
 
 // scancelJob cancels a SLURM job, as user when user is not nil (the job's own
-// user, with RunJobsAsPodUser), else as the plugin's own user.
+// user, only with RunJobsAsPodUser), else as the plugin's own user.
 func scancelJob(ctx context.Context, config SlurmConfig, jid string, user *User) error {
-	if user == nil {
-		if _, err := exec.Command(config.Scancelpath, jid).Output(); err != nil { //nolint:gosec // scancel from the site config, jid is the numeric job ID
-			log.G(ctx).Error(err)
-			return err
-		}
-	} else {
-		cmd := exec.CommandContext(ctx, config.Scancelpath, jid) //nolint:gosec // scancel from the site config, jid is the numeric job ID
+	cmd := exec.CommandContext(ctx, config.Scancelpath, jid) //nolint:gosec // scancel from the site config, jid is the numeric job ID
+	if user != nil {
 		setCommandUser(cmd, user)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			err = fmt.Errorf("scancel %s as user %s: %w: %s", jid, user.Name, err, strings.TrimSpace(string(out)))
-			log.G(ctx).Error(err)
-			return err
-		}
+	}
+	if _, err := cmd.Output(); err != nil {
+		log.G(ctx).Error(err)
+		return err
 	}
 	log.G(ctx).Info("- Deleted Job ", jid)
 	return nil
