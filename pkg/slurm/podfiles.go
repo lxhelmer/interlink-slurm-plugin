@@ -31,18 +31,9 @@ type podFileReader struct {
 	userLookupErr error
 }
 
-// helperCommandTimeout is how long one helper command may run before it is
-// killed, e.g. on a hung network filesystem.
-const helperCommandTimeout = 30 * time.Second
-
-// helperShell runs the helper scripts below. Each script gets the file as "$1".
-const helperShell = "/bin/sh"
-
-// exitCodeFileMissing is the exit code of a helper script that found no file.
-const exitCodeFileMissing = 3
-
-// The helper scripts. "test -e" is checked first so that a missing file is told
-// apart from any other failure by exit code alone, without reading error texts.
+// The helper scripts, run with /bin/sh, each getting the file as "$1". "test -e"
+// is checked first and exits 3 for a missing file, so that a missing file is
+// told apart from any other failure by exit code alone, without reading error texts.
 const (
 	checkExistsScript = `test -e "$1" || exit 3`
 	readFileScript    = `test -e "$1" || exit 3; exec cat -- "$1"`
@@ -141,20 +132,20 @@ func readFromDirectly(path string, offset, limit int64) ([]byte, int64, error) {
 }
 
 // runHelperAsUser runs script with args as r.user (see commandAsUser) and
-// returns what it printed. It runs in "/", which every user may enter. Exit code exitCodeFileMissing
-// becomes an fs.ErrNotExist error for path.
+// returns what it printed. It runs in "/", which every user may enter. Exit
+// code 3 (the script found no file) becomes an fs.ErrNotExist error for path.
 func (r podFileReader) runHelperAsUser(path, script string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), helperCommandTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // e.g. a hung network filesystem
 	defer cancel()
 	// "sh -c script name args...": name becomes $0, args become $1, $2, ...
-	cmd := commandAsUser(ctx, r.user, helperShell, append([]string{"-c", script, "interlink-read-as-user"}, args...)...)
+	cmd := commandAsUser(ctx, r.user, "/bin/sh", append([]string{"-c", script, "interlink-read-as-user"}, args...)...)
 	cmd.Dir = "/"
 	out, err := cmd.Output()
 	if err == nil {
 		return out, nil
 	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == exitCodeFileMissing {
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 { // the script found no file
 		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
 	}
 	if !errors.As(err, &exitErr) {
