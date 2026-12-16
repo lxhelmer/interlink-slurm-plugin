@@ -77,12 +77,9 @@ type JidStruct struct {
 	Gang bool `json:"Gang"`
 	// User is the name of the user the pod's job was submitted as with
 	// RunJobsAsPodUser, so that scancel and squeue run as that user too; empty
-	// when the job runs as the plugin's own user. Kept in userFile for LoadJIDs.
+	// when the job runs as the plugin's own user. Kept in User.name for LoadJIDs.
 	User string `json:"User"`
 }
-
-// userFile, in a pod's bookkeeping directory, holds JidStruct.User.
-const userFile = "User.name"
 
 // isValidWorkDir reports whether workDir is safe to use as a filesystem path.
 // It must be absolute and must not contain any ".." path elements.
@@ -729,7 +726,7 @@ func (h *SidecarHandler) LoadJIDs() error {
 					log.G(h.Ctx).Warn("LoadJIDs: discarding invalid WorkDir.path value: ", workDir)
 				}
 			}
-			if name, err := os.ReadFile(path + entry.Name() + "/" + userFile); err == nil {
+			if name, err := os.ReadFile(path + entry.Name() + "/" + "User.name"); err == nil {
 				JIDEntry.User = strings.TrimSpace(string(name))
 			}
 			(*h.JIDs)[string(podUID)] = &JIDEntry
@@ -1880,8 +1877,8 @@ func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidSt
 	}
 
 	if user != nil {
-		if err := os.WriteFile(filesPath+"/"+userFile, []byte(user.Name), 0o600); err != nil {
-			log.G(Ctx).Error("Can't write ", userFile, ": ", err)
+		if err := os.WriteFile(filesPath+"/User.name", []byte(user.Name), 0o600); err != nil {
+			log.G(Ctx).Error("Can't write User.name: ", err)
 			return "", err
 		}
 	}
