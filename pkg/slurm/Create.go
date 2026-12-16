@@ -90,6 +90,9 @@ type renderedPod struct {
 	isDefaultCPU    bool
 	isDefaultRAM    bool
 	flavor          *FlavorResolution
+	// user is who sbatch runs as: the pod's own user with RunJobsAsPodUser,
+	// nil (the plugin's own user) without.
+	user *User
 }
 
 // createPod renders the pod's job script and submits it as one job, or buffers
@@ -152,7 +155,7 @@ func (h *SidecarHandler) createPod(spanCtx context.Context, data commonIL.Retrie
 		return CreateStruct{PodUID: string(data.Pod.UID), PodJID: gangJID}, nil
 	}
 
-	out, err := SLURMBatchSubmit(h.Ctx, h.Config, path)
+	out, err := SLURMBatchSubmit(h.Ctx, h.Config, path, rendered.user)
 	if err != nil {
 		span.AddEvent("Failed to submit the SLURM Job")
 		os.RemoveAll(filesPath)
@@ -162,7 +165,7 @@ func (h *SidecarHandler) createPod(spanCtx context.Context, data commonIL.Retrie
 		return CreateStruct{}, submitFailure(err)
 	}
 	log.G(h.Ctx).Info(out)
-	jid, err := handleJidAndPodUid(h.Ctx, data.Pod, h.JIDs, out, filesPath, workDir)
+	jid, err := handleJidAndPodUid(h.Ctx, data.Pod, h.JIDs, out, filesPath, workDir, rendered.user)
 	if err != nil {
 		os.RemoveAll(filesPath)
 		if workDir != filesPath {
@@ -209,7 +212,8 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 	}
 	// With RunJobsAsPodUser, a pod that cannot run as its own user is refused
 	// before anything is written for it.
-	if _, err := resolvePodUser(spanCtx, h.Config, data.Pod); err != nil {
+	user, err := resolvePodUser(spanCtx, h.Config, data.Pod)
+	if err != nil {
 		var rejection *resolvePodUserError
 		if errors.As(err, &rejection) && rejection.podAtFault {
 			return fail(http.StatusBadRequest, err)
@@ -480,6 +484,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		isDefaultCPU:    isDefaultCPU,
 		isDefaultRAM:    isDefaultRam,
 		flavor:          flavor,
+		user:            user,
 	}, nil
 }
 

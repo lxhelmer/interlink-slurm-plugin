@@ -75,7 +75,14 @@ type JidStruct struct {
 	// divergence in Status.go; single-pod jobs leave it false and keep their
 	// exact previous status behaviour.
 	Gang bool `json:"Gang"`
+	// User is the name of the user the pod's job was submitted as with
+	// RunJobsAsPodUser, so that scancel and squeue run as that user too; empty
+	// when the job runs as the plugin's own user. Kept in userFile for LoadJIDs.
+	User string `json:"User"`
 }
+
+// userFile, in a pod's bookkeeping directory, holds JidStruct.User.
+const userFile = "User.name"
 
 // isValidWorkDir reports whether workDir is safe to use as a filesystem path.
 // It must be absolute and must not contain any ".." path elements.
@@ -722,6 +729,9 @@ func (h *SidecarHandler) LoadJIDs() error {
 					log.G(h.Ctx).Warn("LoadJIDs: discarding invalid WorkDir.path value: ", workDir)
 				}
 			}
+			if name, err := os.ReadFile(path + entry.Name() + "/" + userFile); err == nil {
+				JIDEntry.User = strings.TrimSpace(string(name))
+			}
 			(*h.JIDs)[string(podUID)] = &JIDEntry
 		}
 	}
@@ -1213,16 +1223,37 @@ func buildSbatchFlags(
 
 	var sbatchFlagsFromArgo []string
 
+	// With RunJobsAsPodUser, sbatch runs as the pod's own user, which picks the
+	// job's user and groups: --uid and --gid, which only root may pass anyway,
+	// are dropped wherever they come from.
+	userAndGroupFromSbatch := func(source, flag string) bool {
+		if !config.RunJobsAsPodUser {
+			return false
+		}
+		if key := slurmFlagKey(flag); key == "--uid" || key == "--gid" {
+			log.G(Ctx).Warningf("Ignoring %s from %s: RunJobsAsPodUser is on, the job runs as the pod's user", key, source)
+			return true
+		}
+		return false
+	}
+
 	// Add flavor SLURM flags first (lowest priority)
 	if flavor != nil && len(flavor.SlurmFlags) > 0 {
 		log.G(Ctx).Infof("Applying %d SLURM flag(s) from flavor '%s'", len(flavor.SlurmFlags), flavor.FlavorName)
-		sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, flavor.SlurmFlags...)
+		for _, flag := range flavor.SlurmFlags {
+			if !userAndGroupFromSbatch("flavor "+flavor.FlavorName, flag) {
+				sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, flag)
+			}
+		}
 	}
 
 	// Then process annotation flags (higher priority)
 	if slurmFlags, ok := metadata.Annotations["slurm-job.vk.io/flags"]; ok {
 		annotationFlags := splitSlurmFlags(slurmFlags)
 		for _, annotationFlag := range annotationFlags {
+			if userAndGroupFromSbatch("the slurm-job.vk.io/flags annotation", annotationFlag) {
+				continue
+			}
 			switch slurmFlagKey(annotationFlag) {
 			case "--cpus-per-task":
 				if !isDefaultCPU {
@@ -1242,37 +1273,41 @@ func buildSbatchFlags(
 		}
 	}
 
-	// Process UID configuration with priority: pod securityContext > flavor > default
-	// RFC: https://github.com/interlink-hq/interlink-slurm-plugin/discussions/58
-	var uidValue *int64
+	// With RunJobsAsPodUser, sbatch runs as the pod's user and no --uid is
+	// added: DefaultUID, the flavor's UID and runAsUser play no part.
+	if !config.RunJobsAsPodUser {
+		// Process UID configuration with priority: pod securityContext > flavor > default
+		// RFC: https://github.com/interlink-hq/interlink-slurm-plugin/discussions/58
+		var uidValue *int64
 
-	// Start with default UID from global config
-	if config.DefaultUID != nil {
-		uidValue = config.DefaultUID
-		log.G(Ctx).Debugf("Using default UID: %d", *uidValue)
-	}
-
-	// Override with flavor UID if available
-	if flavor != nil && flavor.UID != nil {
-		uidValue = flavor.UID
-		log.G(Ctx).Infof("Using UID %d from flavor '%s'", *uidValue, flavor.FlavorName)
-	}
-
-	// Override with pod securityContext.runAsUser if present (Kubernetes standard)
-	if pod.Spec.SecurityContext != nil && pod.Spec.SecurityContext.RunAsUser != nil {
-		runAsUser := *pod.Spec.SecurityContext.RunAsUser
-		if runAsUser < 0 {
-			log.G(Ctx).Warningf("Invalid RunAsUser '%d' in pod securityContext (must be non-negative), ignoring", runAsUser)
-		} else {
-			uidValue = &runAsUser
-			log.G(Ctx).Infof("Using UID %d from pod spec.securityContext.runAsUser", runAsUser)
+		// Start with default UID from global config
+		if config.DefaultUID != nil {
+			uidValue = config.DefaultUID
+			log.G(Ctx).Debugf("Using default UID: %d", *uidValue)
 		}
-	}
 
-	// Add UID flag to sbatch if configured
-	if uidValue != nil {
-		sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, fmt.Sprintf("--uid=%d", *uidValue))
-		log.G(Ctx).Infof("Setting job UID to %d", *uidValue)
+		// Override with flavor UID if available
+		if flavor != nil && flavor.UID != nil {
+			uidValue = flavor.UID
+			log.G(Ctx).Infof("Using UID %d from flavor '%s'", *uidValue, flavor.FlavorName)
+		}
+
+		// Override with pod securityContext.runAsUser if present (Kubernetes standard)
+		if pod.Spec.SecurityContext != nil && pod.Spec.SecurityContext.RunAsUser != nil {
+			runAsUser := *pod.Spec.SecurityContext.RunAsUser
+			if runAsUser < 0 {
+				log.G(Ctx).Warningf("Invalid RunAsUser '%d' in pod securityContext (must be non-negative), ignoring", runAsUser)
+			} else {
+				uidValue = &runAsUser
+				log.G(Ctx).Infof("Using UID %d from pod spec.securityContext.runAsUser", runAsUser)
+			}
+		}
+
+		// Add UID flag to sbatch if configured
+		if uidValue != nil {
+			sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, fmt.Sprintf("--uid=%d", *uidValue))
+			log.G(Ctx).Infof("Setting job UID to %d", *uidValue)
+		}
 	}
 
 	// Add CPU/memory limits as flags (highest priority)
@@ -1691,8 +1726,9 @@ func produceSLURMScript(
 	}
 
 	// RFC requirement: Set file and directory ownership if UID is configured
-	// This allows the SLURM job to run as the specified user
-	if jobUID != nil {
+	// This allows the SLURM job to run as the specified user. Not with
+	// RunJobsAsPodUser: there the job is the pod's user's own.
+	if jobUID != nil && !config.RunJobsAsPodUser {
 		uid := int(*jobUID)
 		gid := -1 // -1 means don't change group ownership
 
@@ -1736,15 +1772,24 @@ func produceSLURMScript(
 // SLURMBatchSubmit submits the job provided in the path argument to the SLURM queue.
 // At this point, it's up to the SLURM scheduler to manage the job.
 // Returns the output of the sbatch command and the first encoundered error.
-func SLURMBatchSubmit(Ctx context.Context, config SlurmConfig, path string) (string, error) {
+func SLURMBatchSubmit(Ctx context.Context, config SlurmConfig, path string, user *User) (string, error) {
 	log.G(Ctx).Info("- Submitting Slurm job")
-	shell := exec2.ExecTask{
-		Command: "sh",
-		Args:    []string{"-c", "\"" + config.Sbatchpath + " " + path + "\""},
-		Shell:   true,
+	var execReturn exec2.ExecResult
+	var err error
+	if user == nil {
+		shell := exec2.ExecTask{
+			Command: "sh",
+			Args:    []string{"-c", "\"" + config.Sbatchpath + " " + path + "\""},
+			Shell:   true,
+		}
+		execReturn, err = shell.Execute()
+	} else {
+		// As the user, from the script's own directory: the plugin's working
+		// directory is not the user's to enter, and sbatch starts the job where
+		// it was submitted from unless the script says otherwise.
+		log.G(Ctx).Infof("- Submitting as user %s (UID %d)", user.Name, user.UID)
+		execReturn, err = runShellCommand(Ctx, user, filepath.Dir(path), config.Sbatchpath, path)
 	}
-
-	execReturn, err := shell.Execute()
 	if err != nil {
 		log.G(Ctx).Error("Unable to create file " + path)
 		return "", err
@@ -1776,7 +1821,7 @@ func (e *SbatchError) Error() string { return e.Stderr }
 // Finally, it stores the namespace and podUID info in the same location, to restore
 // status at startup.
 // Return the first encountered error.
-func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidStruct, output string, filesPath string, workDir string) (string, error) {
+func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidStruct, output string, filesPath string, workDir string, user *User) (string, error) {
 	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		return "", err
 	}
@@ -1809,6 +1854,11 @@ func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidSt
 	}
 
 	(*JIDs)[string(pod.UID)] = &JidStruct{PodUID: string(pod.UID), PodNamespace: pod.Namespace, JID: jid[1]}
+	if user != nil {
+		// Set at once, so that a cleanup after a failure below cancels the job
+		// as its user.
+		(*JIDs)[string(pod.UID)].User = user.Name
+	}
 	log.G(Ctx).Info("Job ID is: " + (*JIDs)[string(pod.UID)].JID)
 
 	_, err = fNS.WriteString(pod.Namespace)
@@ -1827,6 +1877,13 @@ func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidSt
 	// renderPod, for LoadJIDs after a sidecar restart.
 	if workDir != filesPath {
 		(*JIDs)[string(pod.UID)].WorkDir = workDir
+	}
+
+	if user != nil {
+		if err := os.WriteFile(filesPath+"/"+userFile, []byte(user.Name), 0o600); err != nil {
+			log.G(Ctx).Error("Can't write ", userFile, ": ", err)
+			return "", err
+		}
 	}
 
 	return (*JIDs)[string(pod.UID)].JID, nil
@@ -1879,7 +1936,11 @@ func scancelDecideAndRemoveJID(ctx context.Context, config SlurmConfig, podUID s
 	if entry := (*jids)[podUID]; entry != nil {
 		jid = entry.JID
 		if countJIDReferences(jids, jid) <= 1 {
-			if err := scancelJob(ctx, config, jid); err != nil {
+			user, err := lookupRecordedUser(ctx, config, entry)
+			if err != nil {
+				return jid, err
+			}
+			if err := scancelJob(ctx, config, jid, user); err != nil {
 				return jid, err
 			}
 		} else {
@@ -1890,11 +1951,21 @@ func scancelDecideAndRemoveJID(ctx context.Context, config SlurmConfig, podUID s
 	return jid, nil
 }
 
-// scancelJob cancels a SLURM job.
-func scancelJob(ctx context.Context, config SlurmConfig, jid string) error {
-	if _, err := exec.Command(config.Scancelpath, jid).Output(); err != nil { //nolint:gosec // scancel from the site config, jid is the numeric job ID
-		log.G(ctx).Error(err)
-		return err
+// scancelJob cancels a SLURM job, as user when user is not nil (the job's own
+// user, with RunJobsAsPodUser), else as the plugin's own user.
+func scancelJob(ctx context.Context, config SlurmConfig, jid string, user *User) error {
+	if user == nil {
+		if _, err := exec.Command(config.Scancelpath, jid).Output(); err != nil { //nolint:gosec // scancel from the site config, jid is the numeric job ID
+			log.G(ctx).Error(err)
+			return err
+		}
+	} else {
+		cmd := commandAsUser(ctx, user, config.Scancelpath, jid)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			err = fmt.Errorf("scancel %s as user %s: %w: %s", jid, user.Name, err, strings.TrimSpace(string(out)))
+			log.G(ctx).Error(err)
+			return err
+		}
 	}
 	log.G(ctx).Info("- Deleted Job ", jid)
 	return nil

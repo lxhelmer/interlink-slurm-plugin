@@ -1219,7 +1219,7 @@ func (h *SidecarHandler) submitGang(ctx context.Context, entry *GangEntry, order
 		return "", err
 	}
 
-	out, err := SLURMBatchSubmit(h.Ctx, h.Config, scriptPath)
+	out, err := SLURMBatchSubmit(h.Ctx, h.Config, scriptPath, nil)
 	if err != nil {
 		log.G(ctx).Error("Gang '"+entry.Name+"': sbatch failed: ", err)
 		return "", err
@@ -1266,7 +1266,7 @@ func (h *SidecarHandler) removeGangMemberOnDelete(ctx context.Context, uid strin
 			delete(entry.Members, uid)
 			log.G(ctx).Infof("Gang '%s': removed member %s on delete (%d remaining)", name, uid, len(entry.Members))
 			if len(entry.Members) == 0 && !entry.Submitted && entry.JID != "" {
-				if err := scancelJob(ctx, h.Config, entry.JID); err != nil {
+				if err := scancelJob(ctx, h.Config, entry.JID, nil); err != nil {
 					log.G(ctx).Errorf("Gang '%s': could not cancel job %s: %v", name, entry.JID, err)
 				}
 			}
