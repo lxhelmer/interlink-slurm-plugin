@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	exec "github.com/alexellis/go-execute/pkg/v1"
+	exec2 "github.com/alexellis/go-execute/pkg/v1"
 	"github.com/containerd/containerd/log"
 	"github.com/intertwin-eu/interlink-slurm-plugin/pkg/batchsystem"
 	v1 "k8s.io/api/core/v1"
@@ -887,7 +887,7 @@ const squeueNoHeader = "--noheader"
 // the same squeue invocation shape as Status.go. A failure to even run squeue
 // reports NOT gone (see slurmJobGone's asymmetry rationale).
 func gangJobIsGone(ctx context.Context, config SlurmConfig, jid string) bool {
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		Command: config.Squeuepath,
 		// "-j", jid as two arguments: a shim that forwards arguments faithfully would
 		// otherwise pass squeue a blank job ID.

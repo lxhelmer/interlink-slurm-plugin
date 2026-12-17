@@ -8,13 +8,13 @@ import (
 	"io"
 	"net/http"
 	"os"
-	osexec "os/exec"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	exec "github.com/alexellis/go-execute/pkg/v1"
+	exec2 "github.com/alexellis/go-execute/pkg/v1"
 	"github.com/containerd/containerd/log"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -167,7 +167,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 	if len(stale) > 0 {
 		if accountCheckDue(timeNow) {
 			cmd := []string{"--me"}
-			shell := exec.ExecTask{
+			shell := exec2.ExecTask{
 				Command: h.Config.Squeuepath,
 				Args:    cmd,
 				Shell:   true,
@@ -204,7 +204,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 				// Eg of output: "R 0"
 				// The same bash -c that go-execute's ExecTask with Shell ran,
 				// to be able to add a prefix to squeue.
-				cmd := osexec.CommandContext(spanCtx, "/bin/bash", "-c", h.Config.Squeuepath+" "+strings.Join(squeueStatusArgs((*h.JIDs)[uid].JID), " ")) //nolint:gosec // squeue from the site config, the job ID is numeric
+				cmd := exec.CommandContext(spanCtx, "/bin/bash", "-c", h.Config.Squeuepath+" "+strings.Join(squeueStatusArgs((*h.JIDs)[uid].JID), " ")) //nolint:gosec // squeue from the site config, the job ID is numeric
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				// user is nil unless RunJobsAsPodUser is on: then squeue runs as
@@ -219,13 +219,13 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 				if err == nil {
 					err = cmd.Run()
 				}
-				var exitErr *osexec.ExitError
+				var exitErr *exec.ExitError
 				if err != nil && !errors.As(err, &exitErr) {
 					// The user is gone or squeue did not start: read the
 					// status from the files, as when squeue fails.
 					stderr.WriteString(err.Error())
 				}
-				execReturn := exec.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+				execReturn := exec2.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 				timeNow = time.Now()
 
 				// log.G(h.Ctx).Info("Pod: " + jid.PodUID + " | JID: " + jid.JID)
@@ -628,7 +628,7 @@ func squeueStatusArgs(jid string) []string {
 // getSinfoSummary executes 'sinfo -s' command and returns the output
 func (h *SidecarHandler) getSinfoSummary() (string, error) {
 	cmd := []string{"-s"}
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		Command: h.Config.Sinfopath,
 		Args:    cmd,
 		Shell:   true,
@@ -726,7 +726,7 @@ func pluginCapabilities(config SlurmConfig) []string {
 // The script is invoked with no arguments; operators should embed all required
 // logic (squeue calls, SSH tunnels, etc.) inside the script itself.
 func (h *SidecarHandler) getClusterResourcesFromScript() (PingResponse, error) {
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		Command: h.Config.ResourceScriptPath,
 		Args:    []string{},
 		Shell:   true,
@@ -757,7 +757,7 @@ func (h *SidecarHandler) getClusterResourcesFromScript() (PingResponse, error) {
 
 // getClusterResourcesFromJSON uses `sinfo --json` to obtain per-node resource data.
 func (h *SidecarHandler) getClusterResourcesFromJSON() (PingResponse, error) {
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		Command: h.Config.Sinfopath,
 		Args:    []string{"--json"},
 		Shell:   true,
@@ -781,7 +781,7 @@ func (h *SidecarHandler) getClusterResourcesFromText() (PingResponse, error) {
 	// whole command line, and any wrapper around SinfoPath that forwards to a login
 	// node hands it to a second shell there.  A comma is literal to both; a pipe
 	// turns the format into a three-stage pipeline.
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		// -N is required: without it sinfo summarises per partition and prints
 		// ranges and "+" suffixes ("24+,191024+,184251-N/A") that are not numbers.
 		Args:    []string{"--noheader", "-N", sinfoTextFormat},
