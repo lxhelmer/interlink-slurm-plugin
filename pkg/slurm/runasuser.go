@@ -3,43 +3,29 @@ package slurm
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 )
 
 // setCommandUser makes cmd, built by the caller with exec.CommandContext and
 // not yet started, run as user: its UID, primary GID and every group it belongs
-// to, with HOME, USER and LOGNAME set to its own so that the command (and a job
-// sbatch copies the environment into) does not use the plugin's. The plugin
-// needs CAP_SETUID and CAP_SETGID for it (setcap cap_setuid,cap_setgid+ep on
-// the binary); without them the command does not start.
+// to, with the clean environment of environmentForUser, so that nothing of the
+// plugin's own environment reaches the command (or the job, into which sbatch
+// copies it). The plugin needs CAP_SETUID and CAP_SETGID for it (setcap
+// cap_setuid,cap_setgid+ep on the binary); without them the command does not
+// start.
 func setCommandUser(cmd *exec.Cmd, user *User) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Credential: &syscall.Credential{Uid: user.UID, Gid: user.GID, Groups: user.Groups},
 	}
-	env := cmd.Env
-	if env == nil {
-		env = os.Environ()
-	}
-	cmd.Env = environmentForUser(env, user)
+	cmd.Env = environmentForUser(user)
 }
 
-// environmentForUser is env with HOME, USER and LOGNAME replaced by user's.
-func environmentForUser(env []string, user *User) []string {
-	replaced := map[string]string{"HOME": user.Home, "USER": user.Name, "LOGNAME": user.Name}
-	out := make([]string, 0, len(env)+len(replaced))
-	for _, kv := range env {
-		key, _, _ := strings.Cut(kv, "=")
-		if _, ok := replaced[key]; !ok {
-			out = append(out, kv)
-		}
-	}
-	for _, key := range []string{"HOME", "USER", "LOGNAME"} {
-		out = append(out, key+"="+replaced[key])
-	}
-	return out
+// environmentForUser is the whole environment of a command run as user. The
+// Slurm commands are run by the full paths in the config, so a short PATH is
+// enough.
+func environmentForUser(user *User) []string {
+	return []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + user.Home, "USER=" + user.Name, "LOGNAME=" + user.Name}
 }
 
 // lookupRecordedUser finds the user a submitted pod's job runs as, from the
