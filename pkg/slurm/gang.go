@@ -925,8 +925,8 @@ const gangMarkerFile = "gang.marker"
 // Running gang would wrongly record a terminal state. This read-only variant is
 // what lets a single failed rank surface as Failed on its own pod while the
 // shared SLURM job (and the other ranks) keep running.
-func readMemberContainerExitCode(path, ctName string) (int32, bool, error) {
-	return batchsystem.ReadContainerExitCode(path, ctName)
+func readMemberContainerExitCode(files podFileReader, path, ctName string) (int32, bool, error) {
+	return batchsystem.ReadContainerExitCodeWith(files.ReadFile, path, ctName)
 }
 
 // stampJID mirrors handleJidAndPodUid's on-disk bookkeeping for one member so

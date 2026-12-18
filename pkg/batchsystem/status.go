@@ -13,13 +13,20 @@ import (
 // Application status takes precedence over init status. Container names must be
 // a single non-empty path component.
 func ReadContainerExitCode(path, containerName string) (int32, bool, error) {
+	return ReadContainerExitCodeWith(os.ReadFile, path, containerName)
+}
+
+// ReadContainerExitCodeWith is ReadContainerExitCode reading the files with
+// readFile, e.g. as another user. readFile must return an error for which
+// os.IsNotExist is true when a file is missing.
+func ReadContainerExitCodeWith(readFile func(string) ([]byte, error), path, containerName string) (int32, bool, error) {
 	if containerName == "" || containerName == "." || containerName == ".." ||
 		containerName != filepath.Base(containerName) || strings.ContainsAny(containerName, `/\`) {
 		return 0, false, fmt.Errorf("invalid container name %q", containerName)
 	}
 	name := filepath.Base(containerName)
 	for _, p := range []string{filepath.Join(path, "run-"+name+".status"), filepath.Join(path, "init-"+name+".status")} {
-		raw, err := os.ReadFile(p)
+		raw, err := readFile(p)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue

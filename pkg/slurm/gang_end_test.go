@@ -102,7 +102,7 @@ func TestGangEndAll(t *testing.T) {
 		t.Errorf("gang exit %v, want 3 (the worker's)\n%s", err, out)
 	}
 	for m, want := range map[*BufferedMember]int32{head: 0, worker: 3} {
-		code, found, rerr := readMemberContainerExitCode(m.WorkDir, testGangContainer)
+		code, found, rerr := readMemberContainerExitCode(podFileReader{}, m.WorkDir, testGangContainer)
 		if rerr != nil || !found || code != want {
 			t.Errorf("pod %s: exit code %d (found %v, err %v), want %d", m.PodUID, code, found, rerr, want)
 		}

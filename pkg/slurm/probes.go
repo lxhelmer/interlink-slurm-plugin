@@ -524,12 +524,12 @@ type ProbeStatus struct {
 }
 
 // getProbeStatus reads the status of a specific probe from its status file
-func getProbeStatus(ctx context.Context, workingPath, probeType, containerName string, probeIndex int) (*ProbeStatus, error) {
+func getProbeStatus(ctx context.Context, files podFileReader, workingPath, probeType, containerName string, probeIndex int) (*ProbeStatus, error) {
 	statusFilePath := fmt.Sprintf("%s/%s-probe-%s-%d.status", workingPath, probeType, containerName, probeIndex)
 	timestampFilePath := fmt.Sprintf("%s/%s-probe-%s-%d.timestamp", workingPath, probeType, containerName, probeIndex)
 
 	// Read status
-	statusBytes, err := os.ReadFile(statusFilePath)
+	statusBytes, err := files.ReadFile(statusFilePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Probe file doesn't exist, probe not configured or not started yet
@@ -544,7 +544,7 @@ func getProbeStatus(ctx context.Context, workingPath, probeType, containerName s
 
 	// Read timestamp
 	var timestamp time.Time
-	timestampBytes, err := os.ReadFile(timestampFilePath)
+	timestampBytes, err := files.ReadFile(timestampFilePath)
 	if err != nil {
 		// If timestamp file doesn't exist, use current time
 		timestamp = time.Now()
@@ -565,7 +565,7 @@ func getProbeStatus(ctx context.Context, workingPath, probeType, containerName s
 }
 
 // checkContainerReadiness evaluates if a container is ready based on its readiness probes
-func checkContainerReadiness(ctx context.Context, config SlurmConfig, workingPath, containerName string, readinessProbeCount int) bool {
+func checkContainerReadiness(ctx context.Context, config SlurmConfig, files podFileReader, workingPath, containerName string, readinessProbeCount int) bool {
 	if !config.EnableProbes || readinessProbeCount == 0 {
 		// No readiness probes configured, container is ready if running
 		return true
@@ -575,7 +575,7 @@ func checkContainerReadiness(ctx context.Context, config SlurmConfig, workingPat
 	allProbesSuccessful := false
 
 	for i := 0; i < readinessProbeCount; i++ {
-		probeStatus, err := getProbeStatus(ctx, workingPath, "readiness", containerName, i)
+		probeStatus, err := getProbeStatus(ctx, files, workingPath, "readiness", containerName, i)
 		if err != nil {
 			log.G(ctx).Error("Failed to check readiness probe status: ", err)
 			allProbesSuccessful = false
@@ -597,7 +597,7 @@ func checkContainerReadiness(ctx context.Context, config SlurmConfig, workingPat
 }
 
 // checkContainerLiveness evaluates if a container is alive based on its liveness probes
-func checkContainerLiveness(ctx context.Context, config SlurmConfig, workingPath, containerName string, livenessProbeCount int) bool {
+func checkContainerLiveness(ctx context.Context, config SlurmConfig, files podFileReader, workingPath, containerName string, livenessProbeCount int) bool {
 	if !config.EnableProbes || livenessProbeCount == 0 {
 		// No liveness probes configured, container is alive if running
 		return true
@@ -607,7 +607,7 @@ func checkContainerLiveness(ctx context.Context, config SlurmConfig, workingPath
 	allProbesSuccessful := false
 
 	for i := 0; i < livenessProbeCount; i++ {
-		probeStatus, err := getProbeStatus(ctx, workingPath, "liveness", containerName, i)
+		probeStatus, err := getProbeStatus(ctx, files, workingPath, "liveness", containerName, i)
 		if err != nil {
 			log.G(ctx).Error("Failed to check liveness probe status: ", err)
 			allProbesSuccessful = false
@@ -634,7 +634,7 @@ func checkContainerLiveness(ctx context.Context, config SlurmConfig, workingPath
 }
 
 // checkContainerStartupComplete evaluates if a container's startup probes have completed successfully
-func checkContainerStartupComplete(ctx context.Context, config SlurmConfig, workingPath, containerName string, startupProbeCount int) bool {
+func checkContainerStartupComplete(ctx context.Context, config SlurmConfig, files podFileReader, workingPath, containerName string, startupProbeCount int) bool {
 	if !config.EnableProbes || startupProbeCount == 0 {
 		// No startup probes configured, startup is considered complete
 		return true
@@ -644,7 +644,7 @@ func checkContainerStartupComplete(ctx context.Context, config SlurmConfig, work
 	allProbesSuccessful := false
 
 	for i := 0; i < startupProbeCount; i++ {
-		probeStatus, err := getProbeStatus(ctx, workingPath, "startup", containerName, i)
+		probeStatus, err := getProbeStatus(ctx, files, workingPath, "startup", containerName, i)
 		if err != nil {
 			log.G(ctx).Error("Failed to check startup probe status: ", err)
 			allProbesSuccessful = false
@@ -675,9 +675,9 @@ func storeProbeMetadata(workingPath, containerName string, readinessProbeCount, 
 }
 
 // loadProbeMetadata loads probe count information for status checking
-func loadProbeMetadata(workingPath, containerName string) (readinessCount, livenessCount, startupCount int, err error) {
+func loadProbeMetadata(files podFileReader, workingPath, containerName string) (readinessCount, livenessCount, startupCount int, err error) {
 	metadataFile := fmt.Sprintf("%s/probe-metadata-%s.txt", workingPath, containerName)
-	content, err := os.ReadFile(metadataFile)
+	content, err := files.ReadFile(metadataFile)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// No probe metadata file means no probes configured
