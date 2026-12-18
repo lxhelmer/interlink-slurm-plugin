@@ -282,10 +282,16 @@ func NewSlurmConfig() (SlurmConfig, error) {
 			log.G(context.Background()).Error(err)
 			return SlurmConfig{}, err
 		}
+		if SlurmConfigInst.RunJobsAsPodUser && SlurmConfigInst.GangSchedulingEnabled {
+			err := fmt.Errorf("RunJobsAsPodUser and GangSchedulingEnabled cannot both be on yet: gang jobs do not run as the pods' user")
+			log.G(context.Background()).Error(err)
+			return SlurmConfig{}, err
+		}
 		if SlurmConfigInst.RunJobsAsPodUser {
 			log.G(context.Background()).Infof("RunJobsAsPodUser is on: each pod must name its user in the %s annotation; "+
 				"the user is looked up with getent passwd, and a pod without the annotation, naming no user, "+
-				"or whose user has a UID below MinUID %d is refused. Jobs do not run as that user yet.",
+				"or whose user has a UID below MinUID %d is refused. sbatch, scancel and squeue run as that user "+
+				"(the binary needs cap_setuid and cap_setgid); the job files are not yet written as that user.",
 				UserAnnotation, SlurmConfigInst.effectiveMinUID())
 		}
 
