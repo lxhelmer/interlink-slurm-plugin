@@ -45,8 +45,8 @@ func openDir(t *testing.T) string {
 }
 
 func TestEnvironmentForUser(t *testing.T) {
-	got := environmentForUser([]string{"PATH=/usr/bin", "HOME=/home/svc", "USER=svc", "LANG=C"}, &User{Name: "alice", Home: "/home/alice"})
-	want := []string{"PATH=/usr/bin", "LANG=C", "HOME=/home/alice", "USER=alice", "LOGNAME=alice"}
+	got := environmentForUser(&User{Name: "alice", Home: "/home/alice"})
+	want := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/alice", "USER=alice", "LOGNAME=alice"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("environmentForUser() = %v, want %v", got, want)
 	}
