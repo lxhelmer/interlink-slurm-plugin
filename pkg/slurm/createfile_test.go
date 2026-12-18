@@ -82,7 +82,7 @@ func TestProduceSLURMScriptReturnsFailedClose(t *testing.T) {
 			}
 			pod := v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: testNamespace, UID: "uid-close"}}
 			commands := []ContainerCommand{{containerName: testContainer, containerCommand: []string{"sleep", "1"}, containerImage: "docker://busybox"}}
-			_, err := produceSLURMScript(context.Background(), SlurmConfig{BashPath: testBashPath}, pod, t.TempDir(), pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil)
+			_, err := produceSLURMScript(context.Background(), podFileWriter{}, SlurmConfig{BashPath: testBashPath}, pod, t.TempDir(), pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil)
 			if !errors.Is(err, errUpload) {
 				t.Fatalf("produceSLURMScript() error %v, want the failed Close of %s", err, name)
 			}

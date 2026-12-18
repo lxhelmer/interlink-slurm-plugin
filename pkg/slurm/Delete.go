@@ -63,10 +63,14 @@ func (h *SidecarHandler) StopHandler(w http.ResponseWriter, r *http.Request) {
 	// Under GangMu: the deletes of a gang's members arrive together and remove
 	// their JIDs entries under it.
 	h.GangMu.Lock()
-	if jid, ok := (*h.JIDs)[string(pod.UID)]; ok && jid.WorkDir != "" {
-		workDir = jid.WorkDir
+	job := (*h.JIDs)[string(pod.UID)]
+	if job != nil && job.WorkDir != "" {
+		workDir = job.WorkDir
 	}
 	h.GangMu.Unlock()
+	// With RunJobsAsPodUser the work dir is in the home of the user the job ran
+	// as, and only that user can remove it.
+	user, userErr := lookupRecordedUser(spanCtx, h.Config, job)
 
 	// When the annotation "slurm-job.vk.io/no-clean-workdir" is "true" and a
 	// custom workdir is in use, preserve the job output directory after deletion.
@@ -76,8 +80,17 @@ func (h *SidecarHandler) StopHandler(w http.ResponseWriter, r *http.Request) {
 	// and clean up the job directory.  When no-clean-workdir is set, only the
 	// metadata directory (filesPath) is removed; the job workdir is kept.
 	containerDeletePath := workDir
+	containerDeleteFiles := podFileWriter{user: user}
 	if noCleanWorkDir {
 		containerDeletePath = filesPath
+		containerDeleteFiles = podFileWriter{}
+	}
+	// Without its user the work dir cannot be removed: it is left in the user's
+	// home.
+	if userErr != nil {
+		log.G(h.Ctx).Warning("Leaving the work directory ", workDir, " of pod ", pod.Namespace, "/", pod.Name, ": ", userErr)
+		containerDeletePath = filesPath
+		containerDeleteFiles = podFileWriter{}
 	}
 
 	// Split the delete so GangMu is held ONLY for the fast, must-be-consistent
@@ -96,7 +109,7 @@ func (h *SidecarHandler) StopHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Filesystem cleanup runs unlocked.
-	err = removeJobFilesWithRetry(spanCtx, span, string(pod.UID), jid, containerDeletePath)
+	err = removeJobFilesWithRetry(spanCtx, span, containerDeleteFiles, string(pod.UID), jid, containerDeletePath)
 	if err != nil {
 		statusCode = http.StatusInternalServerError
 		h.handleError(spanCtx, w, statusCode, err)

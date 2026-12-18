@@ -93,6 +93,8 @@ type renderedPod struct {
 	// user is who sbatch runs as: the pod's own user with RunJobsAsPodUser,
 	// nil (the plugin's own user) without.
 	user *User
+	// files writes the work dir: as user when there is one.
+	files podFileWriter
 }
 
 // createPod renders the pod's job script and submits it as one job, or buffers
@@ -160,7 +162,7 @@ func (h *SidecarHandler) createPod(spanCtx context.Context, data commonIL.Retrie
 		span.AddEvent("Failed to submit the SLURM Job")
 		os.RemoveAll(filesPath)
 		if workDir != filesPath {
-			os.RemoveAll(workDir)
+			rendered.files.RemoveAll(workDir)
 		}
 		return CreateStruct{}, submitFailure(err)
 	}
@@ -169,12 +171,12 @@ func (h *SidecarHandler) createPod(spanCtx context.Context, data commonIL.Retrie
 	if err != nil {
 		os.RemoveAll(filesPath)
 		if workDir != filesPath {
-			os.RemoveAll(workDir)
+			rendered.files.RemoveAll(workDir)
 		}
 		podUID := string(data.Pod.UID)
 		if h.JIDs != nil {
 			if _, ok := (*h.JIDs)[podUID]; ok {
-				if derr := deleteContainer(spanCtx, h.Config, podUID, h.JIDs, workDir); derr != nil {
+				if derr := deleteContainer(spanCtx, h.Config, rendered.files, podUID, h.JIDs, workDir); derr != nil {
 					log.G(h.Ctx).Error(derr)
 				}
 			} else {
@@ -219,6 +221,14 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 			return fail(http.StatusBadRequest, err)
 		}
 		return fail(http.StatusInternalServerError, err)
+	}
+	// The work dir of a pod with a user is in the user's home, and files writes
+	// everything in it as the user. The plugin's own files stay in filesPath.
+	files := podFileWriter{user: user}
+	if user != nil {
+		if workDir, err = userWorkDir(*user, data.Pod.Namespace, string(data.Pod.UID)); err != nil {
+			return fail(http.StatusInternalServerError, err)
+		}
 	}
 	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		return fail(http.StatusInternalServerError, err)
@@ -277,7 +287,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		resourceLimits.CPU = cpuLimit
 		resourceLimits.Memory = memoryLimit
 
-		mounts, err := prepareMounts(spanCtx, h.Config, &data, &container, workDir)
+		mounts, err := prepareMounts(spanCtx, files, h.Config, &data, &container, workDir)
 		log.G(h.Ctx).Debug(mounts)
 		if err != nil {
 			os.RemoveAll(filesPath)
@@ -285,7 +295,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		}
 
 		// prepareEnvs creates a file in the working directory, that must exist. This is created at prepareMounts.
-		envs, err := prepareEnvs(spanCtx, h.Config, data, container, workDir)
+		envs, err := prepareEnvs(spanCtx, files, h.Config, data, container, workDir)
 		if err != nil {
 			os.RemoveAll(filesPath)
 			return fail(http.StatusInternalServerError, err)
@@ -396,7 +406,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 
 	// If workDir differs from filesPath, ensure the working directory exists.
 	if workDir != filesPath {
-		if err = os.MkdirAll(workDir, os.ModePerm); err != nil {
+		if err = files.MkdirAll(workDir, os.ModePerm); err != nil {
 			log.G(h.Ctx).Error("Failed to create job working directory: ", err)
 			os.RemoveAll(filesPath)
 			return fail(http.StatusInternalServerError, err)
@@ -412,48 +422,31 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 
 	if data.JobScript == "" {
 		log.G(h.Ctx).Info("-- No custom job script provided, generating one...")
-		path, err = produceSLURMScript(spanCtx, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
+		path, err = produceSLURMScript(spanCtx, files, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
 		if err != nil {
 			log.G(h.Ctx).Error(err)
 			os.RemoveAll(filesPath)
 			if workDir != filesPath {
-				os.RemoveAll(workDir)
+				files.RemoveAll(workDir)
 			}
 			return nil, &createError{err: err, noReply: true}
 		}
 	} else {
 
-		pathFile, err := createFile(workDir + "/jobScript.sh")
-		if err != nil {
-			log.G(h.Ctx).Error("Unable to create file ", workDir, "/jobScript.sh")
-			log.G(h.Ctx).Error(err)
+		// A failed Close fails the write (WriteJobFile), as rclone reports a
+		// failed upload that way.
+		jobScriptPath := workDir + "/jobScript.sh"
+		if err := files.WriteJobFile(jobScriptPath, []byte(data.JobScript)); err != nil {
+			log.G(h.Ctx).Error("Unable to write file ", jobScriptPath, ": ", err)
 			span.AddEvent("Failed to submit the SLURM Job")
-			//os.RemoveAll(filesPath)
 			return fail(http.StatusInternalServerError, err)
 		}
-		defer pathFile.Close()
-
-		mode := os.FileMode(0770)
-
-		// Change the file mode
-		if err := os.Chmod(workDir+"/jobScript.sh", mode); err != nil {
-			panic(err)
-		}
-
-		_, err = pathFile.Write([]byte(data.JobScript))
-		if err != nil {
-			log.G(h.Ctx).Error("Unable to write to file ", workDir, "/jobScript.sh")
-			log.G(h.Ctx).Error(err)
-			span.AddEvent("Failed to submit the SLURM Job")
-			//os.RemoveAll(filesPath)
-			return fail(http.StatusInternalServerError, err)
-		}
-		if err := closeJobFile(pathFile); err != nil {
-			log.G(h.Ctx).Error("Unable to close file ", workDir, "/jobScript.sh: ", err)
+		if err := files.Chmod(jobScriptPath, 0770); err != nil {
+			log.G(h.Ctx).Error("Unable to chmod file ", jobScriptPath, ": ", err)
 			return fail(http.StatusInternalServerError, err)
 		}
 		runtime_command_pod := append([]ContainerCommand{}, ContainerCommand{
-			runtimeCommand:   []string{pathFile.Name()},
+			runtimeCommand:   []string{jobScriptPath},
 			containerName:    "jobScript",
 			containerArgs:    []string{},
 			containerCommand: []string{},
@@ -464,12 +457,12 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 			containerImage:   "n/a",
 		})
 
-		path, err = produceSLURMScript(spanCtx, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
+		path, err = produceSLURMScript(spanCtx, files, h.Config, data.Pod, workDir, metadata, runtime_command_pod, resourceLimits, isDefaultCPU, isDefaultRam, flavor)
 		if err != nil {
 			log.G(h.Ctx).Error(err)
 			os.RemoveAll(filesPath)
 			if workDir != filesPath {
-				os.RemoveAll(workDir)
+				files.RemoveAll(workDir)
 			}
 			return nil, &createError{err: err, noReply: true}
 		}
@@ -485,6 +478,7 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		isDefaultRAM:    isDefaultRam,
 		flavor:          flavor,
 		user:            user,
+		files:           files,
 	}, nil
 }
 
