@@ -229,6 +229,17 @@ func (h *SidecarHandler) renderPod(spanCtx context.Context, data commonIL.Retrie
 		if workDir, err = userWorkDir(*user, data.Pod.Namespace, string(data.Pod.UID)); err != nil {
 			return fail(http.StatusInternalServerError, err)
 		}
+		// From here on a failure also removes the work dir, so that no env file
+		// with the pod's secrets stays in the user's home.
+		fail = func(code int, err error) (*renderedPod, *createError) {
+			files.RemoveAll(workDir)
+			return nil, &createError{code: code, err: err}
+		}
+		// Only the user may enter the work dir: the env files hold the pod's
+		// secrets, and job.sh is writable by the user's group.
+		if err := files.MkdirAll(workDir, 0o700); err != nil {
+			return fail(http.StatusInternalServerError, err)
+		}
 	}
 	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		return fail(http.StatusInternalServerError, err)

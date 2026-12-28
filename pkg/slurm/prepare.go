@@ -1112,13 +1112,13 @@ func prepareMounts(
 			}
 
 			if volume.HostPath.Type != nil && *volume.HostPath.Type == v1.HostPathDirectory {
-				if _, err := os.Stat(hostPath); os.IsNotExist(err) {
+				if err := files.CheckExists(hostPath); errors.Is(err, fs.ErrNotExist) {
 					err := fmt.Errorf("hostPath directory %s does not exist for volume %s in pod %s", hostPath, volume.Name, podName)
 					log.G(Ctx).Error(err)
 					return "", err
 				}
 			} else if *volume.HostPath.Type == v1.HostPathDirectoryOrCreate {
-				if _, err := os.Stat(hostPath); os.IsNotExist(err) {
+				if err := files.CheckExists(hostPath); errors.Is(err, fs.ErrNotExist) {
 					err = files.MkdirAll(hostPath, os.ModePerm)
 					if err != nil {
 						log.G(Ctx).Error(err)

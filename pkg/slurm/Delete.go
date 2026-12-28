@@ -125,7 +125,9 @@ func (h *SidecarHandler) StopHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if os.Getenv("SHARED_FS") != "true" && !noCleanWorkDir {
+	// With a user the work dir is always separate, so the metadata directory is
+	// removed with SHARED_FS too: LoadJIDs would load the deleted pod's job again.
+	if (os.Getenv("SHARED_FS") != "true" || user != nil) && !noCleanWorkDir {
 		// deleteContainer already removed containerDeletePath (= workDir).
 		// When a separate metadata directory exists, remove it now.
 		if workDir != filesPath {

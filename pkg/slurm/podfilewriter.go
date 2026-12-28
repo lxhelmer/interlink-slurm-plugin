@@ -2,7 +2,6 @@ package slurm
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // podFileWriter writes the files of a pod's work dir: the job script, env
@@ -18,13 +16,13 @@ import (
 //
 // With RunJobsAsPodUser off it has no user and writes them directly, as the
 // plugin always did. With the switch on it has the pod's user and does each
-// change through a short helper command (/bin/sh with mkdir, cat, chmod, rm,
+// change through a short helper command (bash with mkdir, cat, chmod, rm,
 // find) that runs as that user (setCommandUser): the work dir is in the user's
 // home, which the plugin's own service user may not open, and what the helper
 // creates belongs to the user. Starting a process as another user needs
 // cap_setuid and cap_setgid on the plugin binary.
 //
-// The helper scripts run with /bin/sh and get the path as "$1", and a mode as
+// The helper scripts run with /bin/bash and get the path as "$1", and a mode as
 // an octal number with a leading 0 (%#o). The ones that read exit 3 for a
 // missing file, so that it is told apart from any other failure by exit code
 // alone.
@@ -34,14 +32,16 @@ type podFileWriter struct {
 	user *User // nil: write as the plugin's own user
 }
 
-// MkdirAll creates the folder path and its parents, like os.MkdirAll. As the
-// user the folders get the default mode, 0777 minus the umask: what
-// os.MkdirAll gives with os.ModePerm and, with the usual umask 022, with 0755.
+// MkdirAll creates the folder path and its parents, like os.MkdirAll: every
+// folder it creates gets perm minus the umask, one that exists keeps its mode.
 func (w podFileWriter) MkdirAll(path string, perm os.FileMode) error {
 	if w.user == nil {
 		return os.MkdirAll(path, perm)
 	}
-	_, err := w.runHelperAsUser(path, `exec mkdir -p -- "$1"`, nil, path)
+	// The helper widens the umask to leave out what perm ($2) leaves out.
+	script := `umask "$(printf '%o' $(( $(umask) | (0777 & ~$2) )))"
+exec mkdir -p -- "$1"`
+	_, err := w.runHelperAsUser(path, script, nil, path, fmt.Sprintf("%#o", perm.Perm()))
 	return err
 }
 
@@ -117,6 +117,18 @@ func (w podFileWriter) ReadFile(path string) ([]byte, error) {
 	return w.runHelperAsUser(path, `test -e "$1" || exit 3; exec cat -- "$1"`, nil, path)
 }
 
+// CheckExists returns nil when a file or folder exists at path, and an error
+// for which errors.Is(err, fs.ErrNotExist) is true when it does not. As the
+// user, a path in a folder the user may not open also counts as missing.
+func (w podFileWriter) CheckExists(path string) error {
+	if w.user == nil {
+		_, err := os.Stat(path) //nolint:gosec // the pod's own paths
+		return err
+	}
+	_, err := w.runHelperAsUser(path, `test -e "$1" || exit 3`, nil, path)
+	return err
+}
+
 // treeEntry is one file or folder below a folder, by its path relative to it.
 type treeEntry struct {
 	relativePath string
@@ -165,10 +177,11 @@ func (w podFileWriter) ListTree(dir string) ([]treeEntry, error) {
 // stdin as its input, and returns what it printed. It runs in "/", which every
 // user may enter. Exit code 3 becomes an fs.ErrNotExist error for path.
 func (w podFileWriter) runHelperAsUser(path, script string, stdin []byte, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // e.g. a hung network filesystem
-	defer cancel()
-	// "sh -c script name args...": name becomes $0, args become $1, $2, ...
-	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, "interlink-write-as-user"}, args...)...)
+	// timeout stops the helper after 2 minutes, e.g. on a hung network filesystem.
+	// It runs as the user too: the plugin itself may not stop another user's
+	// process (that needs cap_kill), so a context's time limit has no effect here.
+	// "bash -c script name args...": name becomes $0, args become $1, $2, ...
+	cmd := exec.Command("timeout", append([]string{"-k", "5", "120", "/bin/bash", "-c", script, "interlink-write-as-user"}, args...)...) //nolint:gosec // the scripts above, with paths as arguments
 	setCommandUser(cmd, w.user)
 	cmd.Dir = "/"
 	cmd.Stdin = bytes.NewReader(stdin)
@@ -179,6 +192,9 @@ func (w podFileWriter) runHelperAsUser(path, script string, stdin []byte, args .
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 { // the script found no file
 		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 124 { // timeout stopped the script
+		return nil, fmt.Errorf("writing %s as user %s (UID %d): no answer within 2 minutes", path, w.user.Name, w.user.UID)
 	}
 	if !errors.As(err, &exitErr) {
 		// The process did not start, e.g. the binary lacks cap_setuid/cap_setgid.
