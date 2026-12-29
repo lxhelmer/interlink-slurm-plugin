@@ -181,7 +181,9 @@ func TestSetCommandUserRunsAsUser(t *testing.T) {
 // user for the job.
 func TestSubmitHandlerRunsSbatchAsUser(t *testing.T) {
 	requireRoot(t)
-	stubUserLookup(t, map[string]User{"nobody": nobody}, nil)
+	user := nobody
+	user.Home = homeOf(t, user)
+	stubUserLookup(t, map[string]User{"nobody": user}, nil)
 	shared := openDir(t)
 	sbatch := filepath.Join(shared, "sbatch")
 	ranAs := filepath.Join(shared, "ran-as")
