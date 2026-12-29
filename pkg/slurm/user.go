@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -168,4 +169,14 @@ func resolvePodUser(ctx context.Context, config SlurmConfig, pod v1.Pod) (*User,
 		return rejectPod("user %s has UID %d, below MinUID %d", u.Name, u.UID, lowest)
 	}
 	return &u, nil
+}
+
+// userWorkDir is the work directory of a pod whose job runs as user:
+// <home>/interlink/<namespace>-<podUID>, in the user's own home. The
+// slurm-job.vk.io/job-workdir annotation plays no part in it.
+func userWorkDir(user User, namespace, podUID string) (string, error) {
+	if !isValidWorkDir(user.Home) {
+		return "", fmt.Errorf("user %s has home %q, not an absolute path", user.Name, user.Home)
+	}
+	return filepath.Join(user.Home, "interlink", namespace+"-"+podUID), nil
 }

@@ -668,10 +668,10 @@ func checkContainerStartupComplete(ctx context.Context, config SlurmConfig, work
 }
 
 // storeProbeMetadata saves probe count information for later status checking
-func storeProbeMetadata(workingPath, containerName string, readinessProbeCount, livenessProbeCount, startupProbeCount int) error {
+func storeProbeMetadata(files podFileWriter, workingPath, containerName string, readinessProbeCount, livenessProbeCount, startupProbeCount int) error {
 	metadataFile := fmt.Sprintf("%s/probe-metadata-%s.txt", workingPath, containerName)
 	content := fmt.Sprintf("readiness:%d\nliveness:%d\nstartup:%d", readinessProbeCount, livenessProbeCount, startupProbeCount)
-	return os.WriteFile(metadataFile, []byte(content), 0644)
+	return files.WriteFile(metadataFile, []byte(content), 0644)
 }
 
 // loadProbeMetadata loads probe count information for status checking

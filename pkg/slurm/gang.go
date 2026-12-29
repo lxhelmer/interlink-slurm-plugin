@@ -1203,7 +1203,7 @@ func (h *SidecarHandler) writeEnrootEnv(ctx context.Context, env []string, membe
 			m.RuntimeCommands[i].enrootEnv = env
 		}
 		// Rendering m.RuntimeCommands again relies on produceSLURMScript not changing them.
-		if _, err := produceSLURMScript(ctx, h.Config, m.Pod, m.WorkDir, m.Pod.ObjectMeta, m.RuntimeCommands, m.ResourceLimits, m.IsDefaultCPU, m.IsDefaultRAM, m.Flavor); err != nil {
+		if _, err := produceSLURMScript(ctx, podFileWriter{}, h.Config, m.Pod, m.WorkDir, m.Pod.ObjectMeta, m.RuntimeCommands, m.ResourceLimits, m.IsDefaultCPU, m.IsDefaultRAM, m.Flavor); err != nil {
 			return fmt.Errorf("pod %s: writing its job script with the group's enroot env: %w", m.PodUID, err)
 		}
 	}

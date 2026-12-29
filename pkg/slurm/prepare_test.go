@@ -236,7 +236,7 @@ func TestProduceSLURMScriptSupportsShortAnnotationFlags(t *testing.T) {
 		Memory: 12 * 1024 * 1024 * 1024,
 	}
 
-	_, err := produceSLURMScript(ctx, config, pod, workingDir, pod.ObjectMeta, nil, resourceLimits, false, false, nil)
+	_, err := produceSLURMScript(ctx, podFileWriter{}, config, pod, workingDir, pod.ObjectMeta, nil, resourceLimits, false, false, nil)
 	if err != nil {
 		t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestPrepareMountsSimpleVolumeProjectedHeredoc(t *testing.T) {
 	prefix = ""
 
 	var mountedDataSB strings.Builder
-	err := prepareMountsSimpleVolume(ctx, config, container, workingDir, configMap, volumeMount, projectedVolume, &mountedDataSB)
+	err := prepareMountsSimpleVolume(ctx, podFileWriter{}, config, container, workingDir, configMap, volumeMount, projectedVolume, &mountedDataSB)
 	if err != nil {
 		t.Fatalf("prepareMountsSimpleVolume() unexpected error: %v", err)
 	}
@@ -580,7 +580,7 @@ func TestPrepareMountsSimpleVolumeProjectedSharedFS(t *testing.T) {
 	prefix = ""
 
 	var mountedDataSB strings.Builder
-	err := prepareMountsSimpleVolume(ctx, config, container, workingDir, configMap, volumeMount, projectedVolume, &mountedDataSB)
+	err := prepareMountsSimpleVolume(ctx, podFileWriter{}, config, container, workingDir, configMap, volumeMount, projectedVolume, &mountedDataSB)
 	if err != nil {
 		t.Fatalf("prepareMountsSimpleVolume() unexpected error: %v", err)
 	}
@@ -766,7 +766,7 @@ func TestProduceSLURMScriptGPUMapping(t *testing.T) {
 			config := SlurmConfig{BashPath: "/bin/bash"}
 			resourceLimits := ResourceLimits{CPU: 1, Memory: 1024 * 1024}
 
-			_, err := produceSLURMScript(ctx, config, pod, workingDir, pod.ObjectMeta, nil, resourceLimits, false, false, tt.flavor)
+			_, err := produceSLURMScript(ctx, podFileWriter{}, config, pod, workingDir, pod.ObjectMeta, nil, resourceLimits, false, false, tt.flavor)
 			if err != nil {
 				t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 			}
@@ -802,7 +802,7 @@ func TestDeleteContainerWithoutJID(t *testing.T) {
 	}
 
 	JIDs := map[string]*JidStruct{}
-	err := deleteContainer(context.Background(), SlurmConfig{}, "11111111-2222-3333-4444-555555555555", &JIDs, podDir)
+	err := deleteContainer(context.Background(), SlurmConfig{}, podFileWriter{}, "11111111-2222-3333-4444-555555555555", &JIDs, podDir)
 	if err != nil {
 		t.Fatalf("deleteContainer returned an error for a pod with no job: %v", err)
 	}
@@ -842,7 +842,7 @@ func TestProduceSLURMScriptRunsWorkloadInsideMeshNetns(t *testing.T) {
 			}
 
 			config := SlurmConfig{BashPath: "/bin/bash", SocketDirRoot: tt.root}
-			if _, err := produceSLURMScript(ctx, config, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+			if _, err := produceSLURMScript(ctx, podFileWriter{}, config, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 				t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 			}
 
@@ -881,7 +881,7 @@ func TestProduceSLURMScriptKeepsNewlineBeforeJobScriptWithoutMesh(t *testing.T) 
 		},
 	}
 
-	if _, err := produceSLURMScript(ctx, SlurmConfig{BashPath: "/bin/bash"}, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+	if _, err := produceSLURMScript(ctx, podFileWriter{}, SlurmConfig{BashPath: "/bin/bash"}, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 		t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 	}
 
@@ -1063,7 +1063,7 @@ func TestCreateEnvFileEnvFrom(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			workDir := t.TempDir()
-			envs, _, err := createEnvFile(ctx, SlurmConfig{ContainerRuntime: "singularity"}, tt.podData, tt.container, workDir)
+			envs, _, err := createEnvFile(ctx, podFileWriter{}, SlurmConfig{ContainerRuntime: "singularity"}, tt.podData, tt.container, workDir)
 			if tt.expectError {
 				if err == nil {
 					t.Fatal("expected an error but got nil")
@@ -1109,7 +1109,7 @@ func TestProduceSLURMScriptRecordsComputeNode(t *testing.T) {
 		},
 	}
 
-	if _, err := produceSLURMScript(ctx, SlurmConfig{BashPath: "/bin/bash"}, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+	if _, err := produceSLURMScript(ctx, podFileWriter{}, SlurmConfig{BashPath: "/bin/bash"}, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 		t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 	}
 
@@ -1179,7 +1179,7 @@ func TestProduceSLURMScriptCreatesSocketDir(t *testing.T) {
 	}
 
 	config := SlurmConfig{BashPath: "/bin/bash", SocketDirRoot: socketTestRoot}
-	if _, err := produceSLURMScript(ctx, config, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+	if _, err := produceSLURMScript(ctx, podFileWriter{}, config, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 		t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 	}
 
@@ -1237,7 +1237,7 @@ func TestProduceSLURMScriptWithoutSocketDir(t *testing.T) {
 			pod := v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: socketTestPod, Namespace: metav1.NamespaceDefault, UID: types.UID(tt.uid)}}
 
 			config := SlurmConfig{BashPath: "/bin/bash", SocketDirRoot: tt.root}
-			if _, err := produceSLURMScript(context.Background(), config, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+			if _, err := produceSLURMScript(context.Background(), podFileWriter{}, config, pod, workingDir, pod.ObjectMeta, nil, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 				t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 			}
 			raw, err := os.ReadFile(filepath.Join(workingDir, "job.slurm"))
@@ -1276,7 +1276,7 @@ func TestPrepareMountsSkipsPersistentVolumeClaim(t *testing.T) {
 	}
 	podData := &commonIL.RetrievedPodData{Pod: pod, Containers: []commonIL.RetrievedContainer{{Name: testPVCContainer}}}
 
-	mounts, err := prepareMounts(context.Background(), SlurmConfig{ContainerRuntime: "singularity"}, podData, &pod.Spec.Containers[0], t.TempDir())
+	mounts, err := prepareMounts(context.Background(), podFileWriter{}, SlurmConfig{ContainerRuntime: "singularity"}, podData, &pod.Spec.Containers[0], t.TempDir())
 
 	if err != nil {
 		t.Fatalf("prepareMounts: %v", err)
@@ -1313,7 +1313,7 @@ func TestProduceSLURMScriptSinglePodGolden(t *testing.T) {
 		Memory: 2 * 1024 * 1024 * 1024, // 2Gi -> --mem=2048
 	}
 
-	if _, err := produceSLURMScript(ctx, config, pod, workingDir, pod.ObjectMeta, nil, resourceLimits, false, false, nil); err != nil {
+	if _, err := produceSLURMScript(ctx, podFileWriter{}, config, pod, workingDir, pod.ObjectMeta, nil, resourceLimits, false, false, nil); err != nil {
 		t.Fatalf("produceSLURMScript() unexpected error: %v", err)
 	}
 
@@ -1399,7 +1399,7 @@ func TestPrepareMountsEnroot(t *testing.T) {
 	cm := v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cfg"}, Data: map[string]string{"k": "v"}}
 	podData := &commonIL.RetrievedPodData{Pod: pod, Containers: []commonIL.RetrievedContainer{{Name: ctn, ConfigMaps: []v1.ConfigMap{cm}}}}
 
-	mounts, err := prepareMounts(context.Background(), SlurmConfig{ContainerRuntime: enrootRuntime, ExportPodData: true}, podData, &pod.Spec.Containers[0], t.TempDir())
+	mounts, err := prepareMounts(context.Background(), podFileWriter{}, SlurmConfig{ContainerRuntime: enrootRuntime, ExportPodData: true}, podData, &pod.Spec.Containers[0], t.TempDir())
 
 	if err != nil {
 		t.Fatalf("prepareMounts: %v", err)
@@ -1439,7 +1439,7 @@ func TestPrepareMountsMemoryEmptyDirAtDevShm(t *testing.T) {
 	}
 	podData := &commonIL.RetrievedPodData{Pod: pod, Containers: []commonIL.RetrievedContainer{{Name: ctn}}}
 
-	mounts, err := prepareMounts(context.Background(), SlurmConfig{ContainerRuntime: "singularity", ExportPodData: true}, podData, &pod.Spec.Containers[0], t.TempDir())
+	mounts, err := prepareMounts(context.Background(), podFileWriter{}, SlurmConfig{ContainerRuntime: "singularity", ExportPodData: true}, podData, &pod.Spec.Containers[0], t.TempDir())
 
 	if err != nil {
 		t.Fatalf("prepareMounts: %v", err)
