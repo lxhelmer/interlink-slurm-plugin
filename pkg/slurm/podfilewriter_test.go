@@ -42,7 +42,8 @@ func homeOf(t *testing.T, user User) string {
 	return home
 }
 
-// The tests below really switch users, so they only run as root.
+// The tests below really switch users, so they only run as root: do that only in
+// a throwaway container, never on a real system (see requireRoot).
 
 func TestPodFileWriterWritesAsUser(t *testing.T) {
 	requireRoot(t)

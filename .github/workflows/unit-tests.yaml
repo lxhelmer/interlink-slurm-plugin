@@ -1,0 +1,27 @@
+---
+name: unit-tests
+
+on:
+  push: {}
+  pull_request: {}
+
+jobs:
+  unit-tests:
+    name: unit-tests
+    # Keep this on GitHub's own runners: they are thrown away after each run.
+    # The tests run as root, so never use a self-hosted runner here.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # Root is needed by the tests that really switch users; they are skipped otherwise.
+      - name: Run unit tests as root
+        run: sudo env "PATH=$PATH" make unit-test
