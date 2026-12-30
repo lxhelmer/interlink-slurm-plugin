@@ -104,6 +104,10 @@ gang allocations; those responsibilities remain in the backend.
    go vet ./...
    ```
 
+   Run the tests as a normal user. A few tests that switch users are skipped
+   then: they need root, so run those only in a throwaway container or a
+   pipeline, never as root on a real system.
+
 `cmd/main.go` requires `BATCH_SYSTEM` to be set to `slurm`, `htcondor`, or
 `pbs`; there is no implicit provider default. All backends implement the same
 HTTP lifecycle and route registration contract, while scheduler-specific
