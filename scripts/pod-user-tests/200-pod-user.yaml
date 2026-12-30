@@ -1,0 +1,47 @@
+## Pod user
+##
+## With RunJobsAsPodUser on, the job runs as the user in the pod's
+## slurm-job.vk.io/user annotation: testuser, UID 2000 (k3s-test-setup.sh).
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-user-{{ uuid }}
+  namespace: {{ namespace }}
+  annotations: {{ annotations | tojson }}
+
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: {{ target_node }}
+
+  containers:
+  - name: print-uid
+    image: busybox:1.36
+    command: ["/bin/sh", "-c"]
+    args: ["echo running as UID $(id -u)"]
+    imagePullPolicy: Always
+
+  dnsPolicy: ClusterFirst
+
+  tolerations: {{ tolerations | tojson }}
+
+################################################################################
+# VALIDATION
+timeout_seconds: 20
+check_pods:
+  - name: pod-user-{{ uuid }}
+    namespace: {{ namespace }}
+
+check_logs:
+  - name: pod-user-{{ uuid }}
+    namespace: {{ namespace }}
+    container: print-uid
+    regex: running as UID 2000
+    operator: Exists
+
+clean_configs:
+  - type: pod
+    name: pod-user-{{ uuid }}
+    namespace: {{ namespace }}
+    condition: always
