@@ -153,7 +153,16 @@ func TestFollowDrainsTheLogAfterTheContainerEnded(t *testing.T) {
 	time.Sleep(5 * followPollInterval)
 	want := "hello\n" + strings.Repeat("0123456789", 10)
 	dir := memberDir(h.Config.DataRootFolder, string(pod.UID))
-	if err := os.WriteFile(dir+"/run-main.out", []byte(want), 0o600); err != nil {
+	// Append, as a job does: os.WriteFile empties the log first, and the follow
+	// would start again from the beginning if it read the log just then.
+	log, err := os.OpenFile(dir+"/run-main.out", os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.WriteString(strings.TrimPrefix(want, "hello\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(dir+"/run-main.status", []byte("0\n"), 0o600); err != nil {
@@ -436,7 +445,15 @@ func TestFollowStopsAtLimitBytes(t *testing.T) {
 			}
 			reportStatus(string(pod.UID), v1.ContainerState{Running: &v1.ContainerStateRunning{}})
 			f := followLogsWith(t, h, pod, testContainer, commonIL.ContainerLogOpts{Follow: true, LimitBytes: tt.limit})
-			if err := os.WriteFile(dir+"/run-main.out", []byte(helloWorld), 0o600); err != nil {
+			// Append, so that the follow never reads an emptied log.
+			log, err := os.OpenFile(dir+"/run-main.out", os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := log.WriteString("world\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := log.Close(); err != nil {
 				t.Fatal(err)
 			}
 			if !f.ended(followEndTimeout) {
