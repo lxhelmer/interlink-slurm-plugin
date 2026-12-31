@@ -538,7 +538,7 @@ building the docker image (`docker compose up -d --build --force-recreate` will 
 | GangTimeout | How long `/create` buffers an incomplete pod group before abandoning it, as a Go duration. Default `10m` |
 | SiteScriptPath | The site file of multi-pod jobs: its top level runs at the start of every one, its `<name>-launcher` functions start them. Default `/etc/interlink/site/site.sh` |
 | GPUFlag | How a pod's GPU request reaches Slurm: `gres` (`--gres=gpu:N`, the default), `gpus-per-node` or `gpus` |
-| RunJobsAsPodUser | true or false (the default). When true, each pod's job runs as the user its `slurm-job.vk.io/user` annotation names, and `runAsUser`, flavor `UID` and `DefaultUID` are ignored. See [Running each pod's job as its own user](docs/docs/tutorial-admins/05-run-jobs-as-users.md) |
+| RunJobsAsPodUser | true or false (the default). When true, each pod's job runs as the user its `slurm-job.vk.io/user` annotation names, and `runAsUser`, flavor `UID` and `DefaultUID` are ignored. Cannot be on together with `GangSchedulingEnabled`. See [Running each pod's job as its own user](docs/docs/tutorial-admins/05-run-jobs-as-users.md) |
 | MinUID | The lowest UID a pod's user may have when `RunJobsAsPodUser` is on. Default `1000` |
 
 ### :wrench: Environment Variables list
