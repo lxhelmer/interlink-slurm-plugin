@@ -108,7 +108,7 @@ func enrootTestConfig(t *testing.T) SlurmConfig {
 // enrootRuntimeCommand assembles an enroot container command as Create.go does.
 func enrootRuntimeCommand(t *testing.T, config SlurmConfig, data commonIL.RetrievedPodData, container v1.Container, workDir string) []string {
 	t.Helper()
-	envs, err := prepareEnvs(context.Background(), config, data, container, workDir)
+	envs, err := prepareEnvs(context.Background(), podFileWriter{}, config, data, container, workDir)
 	if err != nil {
 		t.Fatalf("prepareEnvs() error: %v", err)
 	}
@@ -128,7 +128,7 @@ func renderEnrootJob(t *testing.T, config SlurmConfig, data commonIL.RetrievedPo
 		containerCommand: []string{"true"},
 		containerImage:   container.Image,
 	}}
-	if _, err := produceSLURMScript(context.Background(), config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
+	if _, err := produceSLURMScript(context.Background(), podFileWriter{}, config, pod, workDir, pod.ObjectMeta, commands, ResourceLimits{CPU: 1, Memory: 1024 * 1024}, false, false, nil); err != nil {
 		t.Fatalf("produceSLURMScript() error: %v", err)
 	}
 	return workDir
@@ -160,7 +160,7 @@ func TestCreateEnvFileEnroot(t *testing.T) {
 	workDir := t.TempDir()
 	container := envTestContainer()
 
-	envs, _, err := createEnvFile(context.Background(), SlurmConfig{ContainerRuntime: enrootRuntime}, envTestPodData(container), container, workDir)
+	envs, _, err := createEnvFile(context.Background(), podFileWriter{}, SlurmConfig{ContainerRuntime: enrootRuntime}, envTestPodData(container), container, workDir)
 	if err != nil {
 		t.Fatalf("createEnvFile() error: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestCreateEnvFileEnrootEnvFrom(t *testing.T) {
 	data.Containers[0].ConfigMaps = []v1.ConfigMap{{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Data: map[string]string{"URL": `'quoted' $HOME`}}}
 
 	envfilePath := workDir + "/main_envfile.properties"
-	if _, _, err := createEnvFile(context.Background(), SlurmConfig{ContainerRuntime: enrootRuntime}, data, container, workDir); err != nil {
+	if _, _, err := createEnvFile(context.Background(), podFileWriter{}, SlurmConfig{ContainerRuntime: enrootRuntime}, data, container, workDir); err != nil {
 		t.Fatalf("createEnvFile() error: %v", err)
 	}
 	out := filepath.Join(workDir, "environ")
@@ -295,7 +295,7 @@ func TestCreateEnvFileEnvOverridesEnvFrom(t *testing.T) {
 	} {
 		t.Run(tc.runtime, func(t *testing.T) {
 			workDir := t.TempDir()
-			if _, _, err := createEnvFile(context.Background(), SlurmConfig{ContainerRuntime: tc.runtime}, data, container, workDir); err != nil {
+			if _, _, err := createEnvFile(context.Background(), podFileWriter{}, SlurmConfig{ContainerRuntime: tc.runtime}, data, container, workDir); err != nil {
 				t.Fatalf("createEnvFile() error: %v", err)
 			}
 			out := filepath.Join(workDir, "environ")
@@ -348,7 +348,7 @@ func TestPrepareEnvsSingularityUnchanged(t *testing.T) {
 		},
 	}
 
-	envs, err := prepareEnvs(context.Background(), SlurmConfig{ContainerRuntime: singularityRuntime}, envTestPodData(container), container, workDir)
+	envs, err := prepareEnvs(context.Background(), podFileWriter{}, SlurmConfig{ContainerRuntime: singularityRuntime}, envTestPodData(container), container, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,18 +1,20 @@
 package slurm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	exec "github.com/alexellis/go-execute/pkg/v1"
+	exec2 "github.com/alexellis/go-execute/pkg/v1"
 	"github.com/containerd/containerd/log"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -165,7 +167,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 	if len(stale) > 0 {
 		if accountCheckDue(timeNow) {
 			cmd := []string{"--me"}
-			shell := exec.ExecTask{
+			shell := exec2.ExecTask{
 				Command: h.Config.Squeuepath,
 				Args:    cmd,
 				Shell:   true,
@@ -182,6 +184,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		podDirs := make(map[string]string, len(stale))
+		podFileReaders := make(map[string]podFileReader, len(stale))
 		for _, pod := range stale {
 			containerStatuses := []v1.ContainerStatus{}
 			uid := string(pod.UID)
@@ -194,16 +197,35 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 				path = jid.WorkDir
 			}
 			podDirs[uid] = path
+			// A pod without a job yet has its files read directly.
+			files := podFileReader{}
 
 			if checkIfJidExists(spanCtx, (h.JIDs), uid) {
 				// Eg of output: "R 0"
-				shell := exec.ExecTask{
-					Command: h.Config.Squeuepath,
-					Args:    squeueStatusArgs((*h.JIDs)[uid].JID),
-					// true to be able to add prefix to squeue, but this is ugly
-					Shell: true,
+				// The same bash -c that go-execute's ExecTask with Shell ran,
+				// to be able to add a prefix to squeue.
+				cmd := exec.CommandContext(spanCtx, "/bin/bash", "-c", h.Config.Squeuepath+" "+strings.Join(squeueStatusArgs((*h.JIDs)[uid].JID), " ")) //nolint:gosec // squeue from the site config, the job ID is numeric
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				// user is nil unless RunJobsAsPodUser is on: then squeue runs as
+				// the job's user, as with PrivateData=jobs only it sees the job.
+				user, err := lookupRecordedUser(spanCtx, h.Config, (*h.JIDs)[uid])
+				// With RunJobsAsPodUser, the job's files are read as its user too.
+				files = podFileReader{user: user, userLookupErr: err}
+				podFileReaders[uid] = files
+				if user != nil {
+					setCommandUser(cmd, user)
 				}
-				execReturn, _ := shell.Execute()
+				if err == nil {
+					err = cmd.Run()
+				}
+				var exitErr *exec.ExitError
+				if err != nil && !errors.As(err, &exitErr) {
+					// The user is gone or squeue did not start: read the
+					// status from the files, as when squeue fails.
+					stderr.WriteString(err.Error())
+				}
+				execReturn := exec2.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 				timeNow = time.Now()
 
 				// log.G(h.Ctx).Info("Pod: " + jid.PodUID + " | JID: " + jid.JID)
@@ -213,15 +235,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					log.G(h.Ctx).Error(sessionContextMessage, "ERR: ", execReturn.Stderr)
 					for _, ct := range pod.Spec.Containers {
 						log.G(h.Ctx).Info(sessionContextMessage, "getting exit status from  "+path+"/run-"+ct.Name+".status")
-						file, err := os.Open(path + "/run-" + ct.Name + ".status")
-						if err != nil {
-							statusCode = http.StatusInternalServerError
-							h.handleError(spanCtx, w, statusCode, fmt.Errorf(sessionContextMessage+"unable to retrieve container status: %s", err))
-							log.G(h.Ctx).Error()
-							return
-						}
-						defer file.Close()
-						statusb, err := io.ReadAll(file)
+						statusb, err := files.ReadFile(path + "/run-" + ct.Name + ".status")
 						if err != nil {
 							statusCode = http.StatusInternalServerError
 							h.handleError(spanCtx, w, statusCode, fmt.Errorf(sessionContextMessage+"unable to read container status: %s", err))
@@ -281,7 +295,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -305,7 +319,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							// container already ended is reported Terminated on its own pod.
 							// Non-gang pods skip this and keep the unchanged Running report.
 							if (*h.JIDs)[uid].Gang {
-								if exitCode, terminated, rerr := readMemberContainerExitCode(path, ct.Name); rerr == nil && terminated {
+								if exitCode, terminated, rerr := readMemberContainerExitCode(files, path, ct.Name); rerr == nil && terminated {
 									containerStatuses = append(containerStatuses, v1.ContainerStatus{
 										Name: ct.Name,
 										State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{
@@ -320,7 +334,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 
 							// Check probe status for container readiness
-							readinessCount, _, startupCount, err := loadProbeMetadata(path, ct.Name)
+							readinessCount, _, startupCount, err := loadProbeMetadata(files, path, ct.Name)
 							isReady := true
 							if err != nil {
 								log.G(h.Ctx).Debug("Failed to load probe metadata for container ", ct.Name, ": ", err)
@@ -328,8 +342,8 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 								// Container is ready only if:
 								// 1. Startup probes have completed (or none configured), AND
 								// 2. Readiness probes have succeeded (or none configured)
-								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, path, ct.Name, startupCount)
-								readinessOK := checkContainerReadiness(spanCtx, h.Config, path, ct.Name, readinessCount)
+								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, files, path, ct.Name, startupCount)
+								readinessOK := checkContainerReadiness(spanCtx, h.Config, files, path, ct.Name, readinessCount)
 								isReady = startupComplete && readinessOK
 							}
 
@@ -339,7 +353,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						resp = append(resp, commonIL.PodStatus{PodName: pod.Name, PodUID: string(pod.UID), PodNamespace: pod.Namespace, Containers: containerStatuses})
 					case "F":
 						// patch to fix Leonardo temporary F status after submit
-						_, err := os.Stat(path + "/FinishedAt.time")
+						err := files.CheckExists(path + "/FinishedAt.time")
 						if (*h.JIDs)[uid].EndTime.IsZero() && errors.Is(err, os.ErrNotExist) {
 							(*h.JIDs)[uid].EndTime = timeNow
 							if err := os.WriteFile(path+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
@@ -349,7 +363,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -375,7 +389,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -404,7 +418,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							// scancel. Non-gang pods (Gang=false) never enter this block, so
 							// the single-pod Running behaviour below is byte-for-byte unchanged.
 							if (*h.JIDs)[uid].Gang {
-								if exitCode, terminated, rerr := readMemberContainerExitCode(path, ct.Name); rerr == nil && terminated {
+								if exitCode, terminated, rerr := readMemberContainerExitCode(files, path, ct.Name); rerr == nil && terminated {
 									if (*h.JIDs)[uid].StartTime.IsZero() {
 										(*h.JIDs)[uid].StartTime = timeNow
 									}
@@ -422,7 +436,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 
 							// Check probe status for container readiness
-							readinessCount, livenessCount, startupCount, err := loadProbeMetadata(path, ct.Name)
+							readinessCount, livenessCount, startupCount, err := loadProbeMetadata(files, path, ct.Name)
 							isReady := false
 							if err != nil {
 								log.G(h.Ctx).Debug("Failed to load probe metadata for container ", ct.Name, ": ", err)
@@ -430,9 +444,9 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 								// Container is ready only if:
 								// 1. Startup probes have completed (or none configured), AND
 								// 2. Readiness probes have succeeded (or none configured)
-								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, path, ct.Name, startupCount)
-								readinessOK := checkContainerReadiness(spanCtx, h.Config, path, ct.Name, readinessCount)
-								livenessOK := checkContainerLiveness(spanCtx, h.Config, path, ct.Name, livenessCount)
+								startupComplete := checkContainerStartupComplete(spanCtx, h.Config, files, path, ct.Name, startupCount)
+								readinessOK := checkContainerReadiness(spanCtx, h.Config, files, path, ct.Name, readinessCount)
+								livenessOK := checkContainerLiveness(spanCtx, h.Config, files, path, ct.Name, livenessCount)
 								isReady = startupComplete && readinessOK && livenessOK
 
 								log.G(h.Ctx).Debugf("%sContainer %s: startupComplete=%v, readinessOK=%v, liveneessOK=%v, isReady=%v", sessionContextMessage, ct.Name, startupComplete, readinessOK, livenessOK, isReady)
@@ -464,7 +478,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -489,7 +503,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						log.G(h.Ctx).Infof("%sSLURM job %s reached time limit (pod %s/%s); reporting containers as terminated",
 							sessionContextMessage, (*h.JIDs)[uid].JID, pod.Namespace, pod.Name)
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -510,7 +524,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -529,7 +543,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 						for _, ct := range pod.Spec.Containers {
-							exitCode, err := getExitCode(h.Ctx, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
+							exitCode, err := getExitCode(h.Ctx, files, path, ct.Name, exitCodeMatch, stateMatch, sessionContextMessage)
 							if err != nil {
 								log.G(h.Ctx).Error(err)
 								continue
@@ -570,7 +584,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				dir = h.Config.DataRootFolder + resp[i].PodNamespace + "-" + resp[i].PodUID
 			}
-			resp[i].NodeName = readComputeNode(dir)
+			resp[i].NodeName = readComputeNode(podFileReaders[resp[i].PodUID], dir)
 			if resp[i].NodeName != "" {
 				resp[i].SocketDir = socketDirFor(h.Config.SocketDirRoot, resp[i].PodUID)
 			}
@@ -614,7 +628,7 @@ func squeueStatusArgs(jid string) []string {
 // getSinfoSummary executes 'sinfo -s' command and returns the output
 func (h *SidecarHandler) getSinfoSummary() (string, error) {
 	cmd := []string{"-s"}
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		Command: h.Config.Sinfopath,
 		Args:    cmd,
 		Shell:   true,
@@ -712,7 +726,7 @@ func pluginCapabilities(config SlurmConfig) []string {
 // The script is invoked with no arguments; operators should embed all required
 // logic (squeue calls, SSH tunnels, etc.) inside the script itself.
 func (h *SidecarHandler) getClusterResourcesFromScript() (PingResponse, error) {
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		Command: h.Config.ResourceScriptPath,
 		Args:    []string{},
 		Shell:   true,
@@ -743,7 +757,7 @@ func (h *SidecarHandler) getClusterResourcesFromScript() (PingResponse, error) {
 
 // getClusterResourcesFromJSON uses `sinfo --json` to obtain per-node resource data.
 func (h *SidecarHandler) getClusterResourcesFromJSON() (PingResponse, error) {
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		Command: h.Config.Sinfopath,
 		Args:    []string{"--json"},
 		Shell:   true,
@@ -767,7 +781,7 @@ func (h *SidecarHandler) getClusterResourcesFromText() (PingResponse, error) {
 	// whole command line, and any wrapper around SinfoPath that forwards to a login
 	// node hands it to a second shell there.  A comma is literal to both; a pipe
 	// turns the format into a three-stage pipeline.
-	shell := exec.ExecTask{
+	shell := exec2.ExecTask{
 		// -N is required: without it sinfo summarises per partition and prints
 		// ranges and "+" suffixes ("24+,191024+,184251-N/A") that are not numbers.
 		Args:    []string{"--noheader", "-N", sinfoTextFormat},

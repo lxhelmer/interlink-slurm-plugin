@@ -75,6 +75,10 @@ type JidStruct struct {
 	// divergence in Status.go; single-pod jobs leave it false and keep their
 	// exact previous status behaviour.
 	Gang bool `json:"Gang"`
+	// User is the name of the user the pod's job was submitted as with
+	// RunJobsAsPodUser, so that scancel and squeue run as that user too; empty
+	// when the job runs as the plugin's own user. Kept in User.name for LoadJIDs.
+	User string `json:"User"`
 }
 
 // isValidWorkDir reports whether workDir is safe to use as a filesystem path.
@@ -722,6 +726,9 @@ func (h *SidecarHandler) LoadJIDs() error {
 					log.G(h.Ctx).Warn("LoadJIDs: discarding invalid WorkDir.path value: ", workDir)
 				}
 			}
+			if name, err := os.ReadFile(path + entry.Name() + "/" + "User.name"); err == nil {
+				JIDEntry.User = strings.TrimSpace(string(name))
+			}
 			(*h.JIDs)[string(podUID)] = &JIDEntry
 		}
 	}
@@ -786,7 +793,7 @@ func enrootConfOption(options ...string) string {
 	return ""
 }
 
-func createEnvFile(Ctx context.Context, config SlurmConfig, podData commonIL.RetrievedPodData, container v1.Container, workDir string) ([]string, []string, error) {
+func createEnvFile(Ctx context.Context, files podFileWriter, config SlurmConfig, podData commonIL.RetrievedPodData, container v1.Container, workDir string) ([]string, []string, error) {
 	envs := []string{}
 	// For debugging purpose only
 	envs_data := []string{}
@@ -805,21 +812,12 @@ func createEnvFile(Ctx context.Context, config SlurmConfig, podData commonIL.Ret
 		}
 	}
 
-	envfile, err := createFile(envfilePath)
-	if err != nil {
-		log.G(Ctx).Error(err)
-		return nil, nil, err
-	}
-	defer envfile.Close()
-
+	var envfile strings.Builder
 	if config.ContainerRuntime == "enroot" {
-		if _, err := envfile.WriteString(enrootEnvConfHead); err != nil {
-			log.G(Ctx).Error(err)
-			return nil, nil, err
-		}
+		envfile.WriteString(enrootEnvConfHead)
 	}
 
-	err = batchsystem.VisitContainerEnvironment(&podData, container, func(err error) {
+	err := batchsystem.VisitContainerEnvironment(&podData, container, func(err error) {
 		log.G(Ctx).Warning("-- envFrom: ", err)
 	}, func(entry batchsystem.EnvironmentEntry) error {
 		tmp, ok := envFileLine(Ctx, config.ContainerRuntime, container.Name, entry.Name, entry.Value)
@@ -827,10 +825,7 @@ func createEnvFile(Ctx context.Context, config SlurmConfig, podData commonIL.Ret
 			return nil
 		}
 		envs_data = append(envs_data, tmp)
-		_, err := envfile.WriteString(tmp + "\n")
-		if err != nil {
-			return err
-		}
+		envfile.WriteString(tmp + "\n")
 		if entry.Source == "" {
 			log.G(Ctx).Debug("---- Written envfile file " + envfilePath + " line " + tmp)
 		} else {
@@ -844,22 +839,12 @@ func createEnvFile(Ctx context.Context, config SlurmConfig, podData commonIL.Ret
 	}
 
 	if config.ContainerRuntime == "enroot" {
-		if _, err := envfile.WriteString(enrootEnvConfTail); err != nil {
-			log.G(Ctx).Error(err)
-			return nil, nil, err
-		}
-	}
-
-	// All env variables are written, we flush it now.
-	err = envfile.Sync()
-	if err != nil {
-		log.G(Ctx).Error(err)
-		return nil, nil, err
+		envfile.WriteString(enrootEnvConfTail)
 	}
 
 	// The job reads the file: a failed Close, how rclone reports a failed upload,
-	// fails the create. The deferred Close then only returns an error.
-	if err := closeJobFile(envfile); err != nil {
+	// fails the create (WriteJobFile).
+	if err := files.WriteJobFile(envfilePath, []byte(envfile.String())); err != nil {
 		log.G(Ctx).Error(err)
 		return nil, nil, err
 	}
@@ -870,7 +855,7 @@ func createEnvFile(Ctx context.Context, config SlurmConfig, podData commonIL.Ret
 // prepareEnvs reads all Environment variables from a container and append them to a envfile.properties. The values are sh-escaped.
 // It returns the slice containing, if there are Environment variables, the arguments for envfile and its path, or else an empty array,
 // and an error if the envfile could not be written.
-func prepareEnvs(ctx context.Context, config SlurmConfig, podData commonIL.RetrievedPodData, container v1.Container, workDir string) ([]string, error) {
+func prepareEnvs(ctx context.Context, files podFileWriter, config SlurmConfig, podData commonIL.RetrievedPodData, container v1.Container, workDir string) ([]string, error) {
 	start := time.Now().UnixMicro()
 	span := trace.SpanFromContext(ctx)
 	span.AddEvent("Preparing ENVs for container " + container.Name)
@@ -880,7 +865,7 @@ func prepareEnvs(ctx context.Context, config SlurmConfig, podData commonIL.Retri
 	var err error
 
 	if len(container.Env) > 0 || len(container.EnvFrom) > 0 {
-		envs, envs_data, err = createEnvFile(ctx, config, podData, container, workDir)
+		envs, envs_data, err = createEnvFile(ctx, files, config, podData, container, workDir)
 		if err != nil {
 			log.G(ctx).Error(err)
 			return nil, err
@@ -945,6 +930,7 @@ func getPodVolume(pod *v1.Pod, volumeName string) (*v1.Volume, error) {
 
 func prepareMountsSimpleVolume(
 	Ctx context.Context,
+	files podFileWriter,
 	config SlurmConfig,
 	container *v1.Container,
 	workingPath string,
@@ -953,7 +939,7 @@ func prepareMountsSimpleVolume(
 	volume v1.Volume,
 	mountedDataSB *strings.Builder,
 ) error {
-	volumesHostToContainerPaths, envVarNames, err := mountData(Ctx, config, container, volumeObject, volumeMount, volume, workingPath)
+	volumesHostToContainerPaths, envVarNames, err := mountData(Ctx, files, config, container, volumeObject, volumeMount, volume, workingPath)
 	if err != nil {
 		log.G(Ctx).Error(err)
 		return err
@@ -1014,6 +1000,7 @@ func prepareMountsSimpleVolume(
 // It returns a string composed as the singularity --bind command to bind mount directories and files and the first encountered error.
 func prepareMounts(
 	Ctx context.Context,
+	files podFileWriter,
 	config SlurmConfig,
 	podData *commonIL.RetrievedPodData,
 	container *v1.Container,
@@ -1027,7 +1014,7 @@ func prepareMounts(
 	log.G(Ctx).Info("-- Preparing mountpoints for ", container.Name)
 	var mountedDataSB strings.Builder
 
-	err := os.MkdirAll(workingPath, os.ModePerm)
+	err := files.MkdirAll(workingPath, os.ModePerm)
 	if err != nil {
 		log.G(Ctx).Error(err)
 		return "", err
@@ -1054,7 +1041,7 @@ func prepareMounts(
 				return "", err
 			}
 
-			err = prepareMountsSimpleVolume(Ctx, config, container, workingPath, *retrievedConfigMap, volumeMount, volume, &mountedDataSB)
+			err = prepareMountsSimpleVolume(Ctx, files, config, container, workingPath, *retrievedConfigMap, volumeMount, volume, &mountedDataSB)
 			if err != nil {
 				return "", err
 			}
@@ -1074,7 +1061,7 @@ func prepareMounts(
 					"either this is an error or this is because InterLink VK has DisableProjectedVolumes set to true.",
 					volume.Name, container.Name, podName, strings.Join(retrievedProjectedVolumeMapKeys, ","))
 			} else {
-				err = prepareMountsSimpleVolume(Ctx, config, container, workingPath, *retrievedProjectedVolumeMap, volumeMount, volume, &mountedDataSB)
+				err = prepareMountsSimpleVolume(Ctx, files, config, container, workingPath, *retrievedProjectedVolumeMap, volumeMount, volume, &mountedDataSB)
 				if err != nil {
 					return "", err
 				}
@@ -1086,14 +1073,14 @@ func prepareMounts(
 				return "", err
 			}
 
-			err = prepareMountsSimpleVolume(Ctx, config, container, workingPath, *retrievedSecret, volumeMount, volume, &mountedDataSB)
+			err = prepareMountsSimpleVolume(Ctx, files, config, container, workingPath, *retrievedSecret, volumeMount, volume, &mountedDataSB)
 			if err != nil {
 				return "", err
 			}
 
 		case volume.EmptyDir != nil:
 			// retrievedContainer.EmptyDirs is deprecated in favor of each plugin giving its own emptyDir path, that will be built in mountData().
-			edPath, _, err := mountData(Ctx, config, container, "emptyDir", volumeMount, volume, workingPath)
+			edPath, _, err := mountData(Ctx, files, config, container, "emptyDir", volumeMount, volume, workingPath)
 			if err != nil {
 				log.G(Ctx).Error(err)
 				return "", err
@@ -1125,14 +1112,14 @@ func prepareMounts(
 			}
 
 			if volume.HostPath.Type != nil && *volume.HostPath.Type == v1.HostPathDirectory {
-				if _, err := os.Stat(hostPath); os.IsNotExist(err) {
+				if err := files.CheckExists(hostPath); errors.Is(err, fs.ErrNotExist) {
 					err := fmt.Errorf("hostPath directory %s does not exist for volume %s in pod %s", hostPath, volume.Name, podName)
 					log.G(Ctx).Error(err)
 					return "", err
 				}
 			} else if *volume.HostPath.Type == v1.HostPathDirectoryOrCreate {
-				if _, err := os.Stat(hostPath); os.IsNotExist(err) {
-					err = os.MkdirAll(hostPath, os.ModePerm)
+				if err := files.CheckExists(hostPath); errors.Is(err, fs.ErrNotExist) {
+					err = files.MkdirAll(hostPath, os.ModePerm)
 					if err != nil {
 						log.G(Ctx).Error(err)
 						return "", err
@@ -1224,6 +1211,11 @@ func buildSbatchFlags(
 		annotationFlags := splitSlurmFlags(slurmFlags)
 		for _, annotationFlag := range annotationFlags {
 			switch slurmFlagKey(annotationFlag) {
+			case "--uid", "--gid":
+				if config.RunJobsAsPodUser {
+					log.G(Ctx).Info("Ignoring " + slurmFlagKey(annotationFlag) + " flag from annotations, since RunJobsAsPodUser is on")
+					continue
+				}
 			case "--cpus-per-task":
 				if !isDefaultCPU {
 					log.G(Ctx).Info("Ignoring --cpus-per-task flag from annotations, since it is set already")
@@ -1242,37 +1234,41 @@ func buildSbatchFlags(
 		}
 	}
 
-	// Process UID configuration with priority: pod securityContext > flavor > default
-	// RFC: https://github.com/interlink-hq/interlink-slurm-plugin/discussions/58
-	var uidValue *int64
+	// With RunJobsAsPodUser, sbatch runs as the pod's user and no --uid is
+	// added: DefaultUID, the flavor's UID and runAsUser play no part.
+	if !config.RunJobsAsPodUser {
+		// Process UID configuration with priority: pod securityContext > flavor > default
+		// RFC: https://github.com/interlink-hq/interlink-slurm-plugin/discussions/58
+		var uidValue *int64
 
-	// Start with default UID from global config
-	if config.DefaultUID != nil {
-		uidValue = config.DefaultUID
-		log.G(Ctx).Debugf("Using default UID: %d", *uidValue)
-	}
-
-	// Override with flavor UID if available
-	if flavor != nil && flavor.UID != nil {
-		uidValue = flavor.UID
-		log.G(Ctx).Infof("Using UID %d from flavor '%s'", *uidValue, flavor.FlavorName)
-	}
-
-	// Override with pod securityContext.runAsUser if present (Kubernetes standard)
-	if pod.Spec.SecurityContext != nil && pod.Spec.SecurityContext.RunAsUser != nil {
-		runAsUser := *pod.Spec.SecurityContext.RunAsUser
-		if runAsUser < 0 {
-			log.G(Ctx).Warningf("Invalid RunAsUser '%d' in pod securityContext (must be non-negative), ignoring", runAsUser)
-		} else {
-			uidValue = &runAsUser
-			log.G(Ctx).Infof("Using UID %d from pod spec.securityContext.runAsUser", runAsUser)
+		// Start with default UID from global config
+		if config.DefaultUID != nil {
+			uidValue = config.DefaultUID
+			log.G(Ctx).Debugf("Using default UID: %d", *uidValue)
 		}
-	}
 
-	// Add UID flag to sbatch if configured
-	if uidValue != nil {
-		sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, fmt.Sprintf("--uid=%d", *uidValue))
-		log.G(Ctx).Infof("Setting job UID to %d", *uidValue)
+		// Override with flavor UID if available
+		if flavor != nil && flavor.UID != nil {
+			uidValue = flavor.UID
+			log.G(Ctx).Infof("Using UID %d from flavor '%s'", *uidValue, flavor.FlavorName)
+		}
+
+		// Override with pod securityContext.runAsUser if present (Kubernetes standard)
+		if pod.Spec.SecurityContext != nil && pod.Spec.SecurityContext.RunAsUser != nil {
+			runAsUser := *pod.Spec.SecurityContext.RunAsUser
+			if runAsUser < 0 {
+				log.G(Ctx).Warningf("Invalid RunAsUser '%d' in pod securityContext (must be non-negative), ignoring", runAsUser)
+			} else {
+				uidValue = &runAsUser
+				log.G(Ctx).Infof("Using UID %d from pod spec.securityContext.runAsUser", runAsUser)
+			}
+		}
+
+		// Add UID flag to sbatch if configured
+		if uidValue != nil {
+			sbatchFlagsFromArgo = append(sbatchFlagsFromArgo, fmt.Sprintf("--uid=%d", *uidValue))
+			log.G(Ctx).Infof("Setting job UID to %d", *uidValue)
+		}
 	}
 
 	// Add CPU/memory limits as flags (highest priority)
@@ -1348,6 +1344,7 @@ func buildSbatchFlags(
 // It returns the path to the generated script and the first encountered error.
 func produceSLURMScript(
 	Ctx context.Context,
+	files podFileWriter,
 	config SlurmConfig,
 	pod v1.Pod,
 	path string,
@@ -1366,7 +1363,7 @@ func produceSLURMScript(
 
 	log.G(Ctx).Info("-- Creating file for the Slurm script")
 	prefix = ""
-	err := os.MkdirAll(path, os.ModePerm)
+	err := files.MkdirAll(path, os.ModePerm)
 	if err != nil {
 		log.G(Ctx).Error(err)
 		return "", err
@@ -1390,39 +1387,9 @@ func produceSLURMScript(
 
 	postfix := ""
 
-	fJob, err := createFile(path + "/job.slurm")
-	if err != nil {
-		log.G(Ctx).Error("Unable to create file ", path, "/job.slurm")
-		log.G(Ctx).Error(err)
-		return "", err
-	}
-	defer fJob.Close()
-
-	err = os.Chmod(path+"/job.slurm", 0774)
-	if err != nil {
-		log.G(Ctx).Error("Unable to chmod file ", path, "/job.slurm")
-		log.G(Ctx).Error(err)
-		return "", err
-	} else {
-		log.G(Ctx).Debug("--- Created with correct permission file ", path, "/job.slurm")
-	}
-
-	f, err := createFile(path + "/job.sh")
-	if err != nil {
-		log.G(Ctx).Error("Unable to create file ", path, "/job.sh")
-		log.G(Ctx).Error(err)
-		return "", err
-	}
-	defer f.Close()
-
-	err = os.Chmod(path+"/job.sh", 0774)
-	if err != nil {
-		log.G(Ctx).Error("Unable to chmod file ", path, "/job.sh")
-		log.G(Ctx).Error(err)
-		return "", err
-	} else {
-		log.G(Ctx).Debug("--- Created with correct permission file ", path, "/job.sh")
-	}
+	// job.slurm and job.sh are written once their content is complete, below.
+	jobSlurmPath := path + "/job.slurm"
+	jobShPath := path + "/job.sh"
 
 	sbatchFlagsAsString := ""
 
@@ -1514,7 +1481,7 @@ func produceSLURMScript(
 			if err == nil && meshScript != "" {
 
 				meshPath := filepath.Join(path, "mesh.sh")
-				err := os.WriteFile(meshPath, []byte(meshScript), 0755)
+				err := files.WriteFile(meshPath, []byte(meshScript), 0755)
 				if err != nil {
 					prefix += "\n" + preExecAnnotations
 				} else {
@@ -1524,7 +1491,7 @@ func produceSLURMScript(
 					meshDetected = true
 				}
 
-				err = os.Chmod(path+"/mesh.sh", 0774)
+				err = files.Chmod(path+"/mesh.sh", 0774)
 				if err != nil {
 					log.G(Ctx).Error("Unable to chmod file ", path, "/job.sh")
 					log.G(Ctx).Error(err)
@@ -1560,7 +1527,7 @@ func produceSLURMScript(
 		"\n#SBATCH --output=" + path + "/job.out" +
 		sbatchFlagsAsString +
 		"\n" +
-		prefix + separator + f.Name() +
+		prefix + separator + jobShPath +
 		"\n"
 
 	log.G(Ctx).Debug("--- Writing SLURM sbatch file")
@@ -1569,13 +1536,6 @@ func produceSLURMScript(
 	var stringToBeWritten strings.Builder
 
 	jobStringToBeWritten.WriteString(sbatch_macros)
-	_, err = fJob.WriteString(jobStringToBeWritten.String())
-	if err != nil {
-		log.G(Ctx).Error(err)
-		return "", err
-	} else {
-		log.G(Ctx).Debug("---- Written job.slurm file")
-	}
 
 	stringToBeWritten.WriteString(batchsystem.BashContainerFunctions)
 
@@ -1663,7 +1623,7 @@ func produceSLURMScript(
 
 			if imageName != "" {
 				// Store probe metadata for status checking
-				err := storeProbeMetadata(path, containerCommand.containerName, len(containerCommand.readinessProbes), len(containerCommand.livenessProbes), len(containerCommand.startupProbes))
+				err := storeProbeMetadata(files, path, containerCommand.containerName, len(containerCommand.readinessProbes), len(containerCommand.livenessProbes), len(containerCommand.startupProbes))
 				if err != nil {
 					log.G(Ctx).Error("Failed to store probe metadata: ", err)
 				}
@@ -1681,18 +1641,27 @@ func produceSLURMScript(
 	// Waits for all containers to end, then exit with the highest exit code.
 	stringToBeWritten.WriteString(batchsystem.BashContainerWait)
 
-	_, err = f.WriteString(stringToBeWritten.String())
-
-	if err != nil {
-		log.G(Ctx).Error(err)
-		return "", err
-	} else {
-		log.G(Ctx).Debug("---- Written job.sh file")
+	// sbatch reads job.slurm and the job job.sh. WriteJobFile fails on a failed
+	// Close, which is how rclone reports a failed upload.
+	for _, jobFile := range []struct{ path, content string }{
+		{jobSlurmPath, jobStringToBeWritten.String()},
+		{jobShPath, stringToBeWritten.String()},
+	} {
+		if err := files.WriteJobFile(jobFile.path, []byte(jobFile.content)); err != nil {
+			log.G(Ctx).Error("Unable to write ", jobFile.path, ": ", err)
+			return "", err
+		}
+		if err := files.Chmod(jobFile.path, 0774); err != nil {
+			log.G(Ctx).Error("Unable to chmod file ", jobFile.path, ": ", err)
+			return "", err
+		}
+		log.G(Ctx).Debug("---- Written ", jobFile.path)
 	}
 
 	// RFC requirement: Set file and directory ownership if UID is configured
-	// This allows the SLURM job to run as the specified user
-	if jobUID != nil {
+	// This allows the SLURM job to run as the specified user. Not with
+	// RunJobsAsPodUser: there the job is the pod's user's own.
+	if jobUID != nil && !config.RunJobsAsPodUser {
 		uid := int(*jobUID)
 		gid := -1 // -1 means don't change group ownership
 
@@ -1718,33 +1687,38 @@ func produceSLURMScript(
 
 	duration := time.Now().UnixMicro() - start
 	span.AddEvent("Produced SLURM script", trace.WithAttributes(
-		attribute.String("produceslurmscript.path", fJob.Name()),
+		attribute.String("produceslurmscript.path", jobSlurmPath),
 		attribute.Int64("preparemounts.duration", duration),
 	))
-
-	// sbatch reads job.slurm and the job job.sh: close them now, and fail on a failed
-	// Close, which is how rclone reports a failed upload.
-	for _, file := range []*os.File{fJob, f} {
-		if err := closeJobFile(file); err != nil {
-			log.G(Ctx).Error("Unable to close ", file.Name(), ": ", err)
-			return "", err
-		}
-	}
-	return fJob.Name(), nil
+	return jobSlurmPath, nil
 }
 
 // SLURMBatchSubmit submits the job provided in the path argument to the SLURM queue.
 // At this point, it's up to the SLURM scheduler to manage the job.
 // Returns the output of the sbatch command and the first encoundered error.
-func SLURMBatchSubmit(Ctx context.Context, config SlurmConfig, path string) (string, error) {
+func SLURMBatchSubmit(Ctx context.Context, config SlurmConfig, path string, user *User) (string, error) {
 	log.G(Ctx).Info("- Submitting Slurm job")
-	shell := exec2.ExecTask{
-		Command: "sh",
-		Args:    []string{"-c", "\"" + config.Sbatchpath + " " + path + "\""},
-		Shell:   true,
+	// The same bash -c "sh -c ..." that go-execute's ExecTask with Shell ran.
+	cmd := exec.CommandContext(Ctx, "/bin/bash", "-c", "sh -c \""+config.Sbatchpath+" "+path+"\"") //nolint:gosec // sbatch from the site config, path is the plugin's own
+	// user is nil unless RunJobsAsPodUser is on: then sbatch runs as the user,
+	// from the script's own directory, since the plugin's working directory is
+	// not the user's to enter and sbatch starts the job where it was submitted.
+	if user != nil {
+		log.G(Ctx).Infof("- Submitting as user %s (UID %d)", user.Name, user.UID)
+		setCommandUser(cmd, user)
+		cmd.Dir = filepath.Dir(path)
 	}
-
-	execReturn, err := shell.Execute()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var execReturn exec2.ExecResult
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		// sbatch ran and failed: its stderr says why.
+		err = nil
+		execReturn.ExitCode = exitErr.ExitCode()
+	}
+	execReturn.Stdout, execReturn.Stderr = stdout.String(), stderr.String()
 	if err != nil {
 		log.G(Ctx).Error("Unable to create file " + path)
 		return "", err
@@ -1776,7 +1750,7 @@ func (e *SbatchError) Error() string { return e.Stderr }
 // Finally, it stores the namespace and podUID info in the same location, to restore
 // status at startup.
 // Return the first encountered error.
-func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidStruct, output string, filesPath string, workDir string) (string, error) {
+func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidStruct, output string, filesPath string, workDir string, user *User) (string, error) {
 	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		return "", err
 	}
@@ -1809,6 +1783,11 @@ func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidSt
 	}
 
 	(*JIDs)[string(pod.UID)] = &JidStruct{PodUID: string(pod.UID), PodNamespace: pod.Namespace, JID: jid[1]}
+	if user != nil {
+		// Set at once, so that a cleanup after a failure below cancels the job
+		// as its user.
+		(*JIDs)[string(pod.UID)].User = user.Name
+	}
 	log.G(Ctx).Info("Job ID is: " + (*JIDs)[string(pod.UID)].JID)
 
 	_, err = fNS.WriteString(pod.Namespace)
@@ -1827,6 +1806,13 @@ func handleJidAndPodUid(Ctx context.Context, pod v1.Pod, JIDs *map[string]*JidSt
 	// renderPod, for LoadJIDs after a sidecar restart.
 	if workDir != filesPath {
 		(*JIDs)[string(pod.UID)].WorkDir = workDir
+	}
+
+	if user != nil {
+		if err := os.WriteFile(filesPath+"/User.name", []byte(user.Name), 0o600); err != nil {
+			log.G(Ctx).Error("Can't write User.name: ", err)
+			return "", err
+		}
 	}
 
 	return (*JIDs)[string(pod.UID)].JID, nil
@@ -1879,7 +1865,11 @@ func scancelDecideAndRemoveJID(ctx context.Context, config SlurmConfig, podUID s
 	if entry := (*jids)[podUID]; entry != nil {
 		jid = entry.JID
 		if countJIDReferences(jids, jid) <= 1 {
-			if err := scancelJob(ctx, config, jid); err != nil {
+			user, err := lookupRecordedUser(ctx, config, entry)
+			if err != nil {
+				return jid, err
+			}
+			if err := scancelJob(ctx, config, jid, user); err != nil {
 				return jid, err
 			}
 		} else {
@@ -1890,9 +1880,14 @@ func scancelDecideAndRemoveJID(ctx context.Context, config SlurmConfig, podUID s
 	return jid, nil
 }
 
-// scancelJob cancels a SLURM job.
-func scancelJob(ctx context.Context, config SlurmConfig, jid string) error {
-	if _, err := exec.Command(config.Scancelpath, jid).Output(); err != nil { //nolint:gosec // scancel from the site config, jid is the numeric job ID
+// scancelJob cancels a SLURM job, as user when user is not nil (the job's own
+// user, only with RunJobsAsPodUser), else as the plugin's own user.
+func scancelJob(ctx context.Context, config SlurmConfig, jid string, user *User) error {
+	cmd := exec.CommandContext(ctx, config.Scancelpath, jid) //nolint:gosec // scancel from the site config, jid is the numeric job ID
+	if user != nil {
+		setCommandUser(cmd, user)
+	}
+	if _, err := cmd.Output(); err != nil {
 		log.G(ctx).Error(err)
 		return err
 	}
@@ -1903,8 +1898,10 @@ func scancelJob(ctx context.Context, config SlurmConfig, jid string) error {
 // removeJobFilesWithRetry removes a pod's on-disk dir, retrying once after a
 // short sleep because logs may still be open in follow mode. This is the SLOW
 // part of a delete (it can sleep 5s) and MUST run without any lock held.
-func removeJobFilesWithRetry(ctx context.Context, span trace.Span, podUID, jid, path string) error {
-	errFirstAttempt := os.RemoveAll(path)
+// files removes it: as the pod's user when the dir is its work dir in the
+// user's home.
+func removeJobFilesWithRetry(ctx context.Context, span trace.Span, files podFileWriter, podUID, jid, path string) error {
+	errFirstAttempt := files.RemoveAll(path)
 	span.SetAttributes(
 		attribute.String("delete.pod.uid", podUID),
 		attribute.String("delete.jid", jid),
@@ -1916,7 +1913,7 @@ func removeJobFilesWithRetry(ctx context.Context, span trace.Span, podUID, jid, 
 		// maximum after the loop period of 4s. So we ignore the error and attempt a second time after being sure the loop has ended.
 		time.Sleep(5 * time.Second)
 
-		errSecondAttempt := os.RemoveAll(path)
+		errSecondAttempt := files.RemoveAll(path)
 		if errSecondAttempt != nil {
 			log.G(ctx).Error("Attempt 2 of deletion failed: ", errSecondAttempt)
 			span.AddEvent("Failed to delete SLURM Job " + jid + " for Pod " + podUID)
@@ -1940,14 +1937,14 @@ func removeJobFilesWithRetry(ctx context.Context, span trace.Span, podUID, jid, 
 // Delete handler instead calls the two halves separately (scancelDecideAndRemoveJID
 // under h.GangMu, then removeJobFilesWithRetry unlocked) so the 5s retry sleep
 // never stalls concurrent gang operations.
-func deleteContainer(ctx context.Context, config SlurmConfig, podUID string, jids *map[string]*JidStruct, path string) error {
+func deleteContainer(ctx context.Context, config SlurmConfig, files podFileWriter, podUID string, jids *map[string]*JidStruct, path string) error {
 	log.G(ctx).Info("- Deleting Job for pod " + podUID)
 	span := trace.SpanFromContext(ctx)
 	jid, err := scancelDecideAndRemoveJID(ctx, config, podUID, jids)
 	if err != nil {
 		return err
 	}
-	return removeJobFilesWithRetry(ctx, span, podUID, jid, path)
+	return removeJobFilesWithRetry(ctx, span, files, podUID, jid, path)
 }
 
 // enrootMount is the --mount argument of enroot start for host path src at dst. enroot reads
@@ -1966,7 +1963,7 @@ func enrootMount(src, dst string, readOnly bool) string {
 // that mounts the volume writes its folder again, and removing the whole folder
 // first failed as not empty on a job directory served over SFTP when another
 // container of the same pod had written it a moment before.
-func removeStaleFiles(dir string, files map[string][]byte) error {
+func removeStaleFiles(writer podFileWriter, dir string, files map[string][]byte) error {
 	keepFile, keepDir := map[string]bool{}, map[string]bool{}
 	for k := range files {
 		k = filepath.Clean(k)
@@ -1975,48 +1972,49 @@ func removeStaleFiles(dir string, files map[string][]byte) error {
 			keepDir[d] = true
 		}
 	}
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || p == dir {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		if (d.IsDir() && keepDir[rel]) || (!d.IsDir() && keepFile[rel]) {
-			return nil
-		}
-		if err := os.RemoveAll(p); err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return filepath.SkipDir
-		}
-		return nil
-	})
+	entries, err := writer.ListTree(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	removedDirs := []string{}
+	for _, e := range entries {
+		// What a removed folder held is gone with it.
+		if slices.ContainsFunc(removedDirs, func(d string) bool { return strings.HasPrefix(e.relativePath, d+"/") }) {
+			continue
+		}
+		if (e.isDir && keepDir[e.relativePath]) || (!e.isDir && keepFile[e.relativePath]) {
+			continue
+		}
+		if err := writer.RemoveAll(filepath.Join(dir, e.relativePath)); err != nil {
+			return err
+		}
+		if e.isDir {
+			removedDirs = append(removedDirs, e.relativePath)
+		}
+	}
+	return nil
 }
 
 // writeVolumeFile writes a volume's file. A file that already holds these bytes,
 // as written by another container of the pod that mounts the same volume, is
 // left as it is. Other content replaces the file, which gets mode as a new file,
 // also over a read-only one.
-func writeVolumeFile(name string, data []byte, mode os.FileMode) error {
+func writeVolumeFile(files podFileWriter, name string, data []byte, mode os.FileMode) error {
 	// An item path can have folders (dir/file), as with mkdir -p when SHARED_FS
 	// is not set.
-	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+	if err := files.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
-	if old, err := os.ReadFile(name); err == nil && bytes.Equal(old, data) { //nolint:gosec // the pod's own volume file
+	if old, err := files.ReadFile(name); err == nil && bytes.Equal(old, data) {
 		return nil
 	}
-	if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := files.RemoveFile(name); err != nil {
 		return err
 	}
-	return os.WriteFile(name, data, mode)
+	return files.WriteFile(name, data, mode)
 }
 
 // closeJobFile closes a file that sbatch or the job reads. With rclone's
@@ -2027,6 +2025,7 @@ var closeJobFile = (*os.File).Close
 // For simple volume type like configMap, secret, projectedVolumeMap.
 func mountDataSimpleVolume(
 	Ctx context.Context,
+	files podFileWriter,
 	runtime string,
 	container *v1.Container,
 	path string,
@@ -2044,7 +2043,7 @@ func mountDataSimpleVolume(
 	var envVarNames []string
 
 	podVolumeDir := filepath.Join(path, volumeType, volumeMount.Name)
-	err := removeStaleFiles(podVolumeDir, mountDataFiles)
+	err := removeStaleFiles(files, podVolumeDir, mountDataFiles)
 	if err != nil {
 		log.G(Ctx).Error("Unable to clean the volume folder ", podVolumeDir)
 		return []string{}, nil, err
@@ -2091,7 +2090,7 @@ func mountDataSimpleVolume(
 
 	if os.Getenv("SHARED_FS") == "true" {
 		log.G(Ctx).Info("--- Shared FS enabled, files will be directly created before the job submission")
-		err := os.MkdirAll(podVolumeDir, os.FileMode(0755)|os.ModeDir)
+		err := files.MkdirAll(podVolumeDir, os.FileMode(0755)|os.ModeDir)
 		if err != nil {
 			return []string{}, nil, fmt.Errorf("could not create whole directory of %s root cause %w", podVolumeDir, err)
 		}
@@ -2123,9 +2122,9 @@ func mountDataSimpleVolume(
 			fullPath := filepath.Join(podVolumeDir, k)
 
 			// mode := os.FileMode(0644)
-			if err := writeVolumeFile(fullPath, v, fileMode); err != nil {
+			if err := writeVolumeFile(files, fullPath, v, fileMode); err != nil {
 				log.G(Ctx).Errorf("Could not write %s file %s", volumeType, fullPath)
-				if rmErr := os.RemoveAll(fullPath); rmErr != nil {
+				if rmErr := files.RemoveAll(fullPath); rmErr != nil {
 					log.G(Ctx).Error("Unable to remove file ", fullPath, ": ", rmErr)
 				}
 				return []string{}, nil, fmt.Errorf("could not write %s file %s: %w", volumeType, fullPath, err)
@@ -2160,7 +2159,7 @@ error:
 
 	The first encountered error, or nil
 */
-func mountData(Ctx context.Context, config SlurmConfig, container *v1.Container, retrievedDataObject interface{}, volumeMount v1.VolumeMount, volume v1.Volume, path string) ([]string, []string, error) {
+func mountData(Ctx context.Context, files podFileWriter, config SlurmConfig, container *v1.Container, retrievedDataObject interface{}, volumeMount v1.VolumeMount, volume v1.Volume, path string) ([]string, []string, error) {
 	span := trace.SpanFromContext(Ctx)
 	start := time.Now().UnixMicro()
 	if config.ExportPodData {
@@ -2185,14 +2184,14 @@ func mountData(Ctx context.Context, config SlurmConfig, container *v1.Container,
 				mountDataConfigMapsAsBytes[key] = normalizeVolumeFileContent(retrievedDataObjectCasted.Data[key])
 			}
 			fileMode := os.FileMode(*defaultMode)
-			return mountDataSimpleVolume(Ctx, config.ContainerRuntime, container, path, span, volumeMount, mountDataConfigMapsAsBytes, start, volumeType, fileMode)
+			return mountDataSimpleVolume(Ctx, files, config.ContainerRuntime, container, path, span, volumeMount, mountDataConfigMapsAsBytes, start, volumeType, fileMode)
 
 		case v1.Secret:
 			volumeType := "secrets"
 			log.G(Ctx).Debugf("in mountData() volume found: %s type: %s", volumeMount.Name, volumeType)
 
 			fileMode := os.FileMode(*volume.Secret.DefaultMode)
-			return mountDataSimpleVolume(Ctx, config.ContainerRuntime, container, path, span, volumeMount, retrievedDataObjectCasted.Data, start, volumeType, fileMode)
+			return mountDataSimpleVolume(Ctx, files, config.ContainerRuntime, container, path, span, volumeMount, retrievedDataObjectCasted.Data, start, volumeType, fileMode)
 
 		case string:
 			span.AddEvent("Preparing EmptyDirs mount")
@@ -2211,7 +2210,7 @@ func mountData(Ctx context.Context, config SlurmConfig, container *v1.Container,
 				var edPath string
 				edPath = filepath.Join(path, "emptyDirs", volume.Name)
 				log.G(Ctx).Info("-- Creating EmptyDir in ", edPath)
-				err := os.MkdirAll(edPath, os.FileMode(0755)|os.ModeDir)
+				err := files.MkdirAll(edPath, os.FileMode(0755)|os.ModeDir)
 				if err != nil {
 					return []string{}, nil, fmt.Errorf("could not create whole directory of %s root cause %w", edPath, err)
 				}
@@ -2289,12 +2288,12 @@ func failedJobExitCode(state string) (int32, bool) {
 }
 
 // getExitCode returns the exit code read from the .status file of a specific container and returns it as an int32 number
-func getExitCode(ctx context.Context, path string, ctName string, exitCodeMatch string, state string, sessionContextMessage string) (int32, error) {
+func getExitCode(ctx context.Context, files podFileReader, path string, ctName string, exitCodeMatch string, state string, sessionContextMessage string) (int32, error) {
 	statusFilePath := path + "/run-" + ctName + ".status"
-	exitCode, err := os.ReadFile(statusFilePath)
+	exitCode, err := files.ReadFile(statusFilePath)
 	if err != nil {
 		statusFilePath = path + "/init-" + ctName + ".status"
-		exitCode, err = os.ReadFile(statusFilePath)
+		exitCode, err = files.ReadFile(statusFilePath)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				// Case job terminated before the container script has the time to write status file (eg: canceled jobs).
