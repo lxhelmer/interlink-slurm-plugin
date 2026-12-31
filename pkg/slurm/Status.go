@@ -197,6 +197,10 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 				path = jid.WorkDir
 			}
 			podDirs[uid] = path
+			// StartedAt.time and FinishedAt.time are the plugin's own files: they stay
+			// in its folder, where LoadJIDs reads them after a restart, also when the
+			// work dir is elsewhere, e.g. in the home of the pod's user.
+			filesPath := h.Config.DataRootFolder + pod.Namespace + "-" + uid
 			// A pod without a job yet has its files read directly.
 			files := podFileReader{}
 
@@ -288,7 +292,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					case "CD":
 						if (*h.JIDs)[uid].EndTime.IsZero() {
 							(*h.JIDs)[uid].EndTime = timeNow
-							if err := os.WriteFile(path+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -307,7 +311,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					case "CG":
 						if (*h.JIDs)[uid].StartTime.IsZero() {
 							(*h.JIDs)[uid].StartTime = timeNow
-							if err := os.WriteFile(path+"/StartedAt.time", []byte((*h.JIDs)[uid].StartTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/StartedAt.time", []byte((*h.JIDs)[uid].StartTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -353,10 +357,10 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						resp = append(resp, commonIL.PodStatus{PodName: pod.Name, PodUID: string(pod.UID), PodNamespace: pod.Namespace, Containers: containerStatuses})
 					case "F":
 						// patch to fix Leonardo temporary F status after submit
-						err := files.CheckExists(path + "/FinishedAt.time")
+						_, err := os.Stat(filesPath + "/FinishedAt.time")
 						if (*h.JIDs)[uid].EndTime.IsZero() && errors.Is(err, os.ErrNotExist) {
 							(*h.JIDs)[uid].EndTime = timeNow
-							if err := os.WriteFile(path+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -382,7 +386,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					case "PR":
 						if (*h.JIDs)[uid].EndTime.IsZero() {
 							(*h.JIDs)[uid].EndTime = timeNow
-							if err := os.WriteFile(path+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -401,7 +405,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					case "R":
 						if (*h.JIDs)[uid].StartTime.IsZero() {
 							(*h.JIDs)[uid].StartTime = timeNow
-							if err := os.WriteFile(path+"/StartedAt.time", []byte((*h.JIDs)[uid].StartTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/StartedAt.time", []byte((*h.JIDs)[uid].StartTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -471,7 +475,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					case "ST":
 						if (*h.JIDs)[uid].EndTime.IsZero() {
 							(*h.JIDs)[uid].EndTime = timeNow
-							if err := os.WriteFile(path+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -494,7 +498,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						if (*h.JIDs)[uid].EndTime.IsZero() {
 							(*h.JIDs)[uid].EndTime = timeNow
 							finishedAtStr := (*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")
-							if err := os.WriteFile(path+"/FinishedAt.time", []byte(finishedAtStr), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/FinishedAt.time", []byte(finishedAtStr), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -517,7 +521,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						if (*h.JIDs)[uid].EndTime.IsZero() {
 							(*h.JIDs)[uid].EndTime = timeNow
 							finishedAtStr := (*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")
-							if err := os.WriteFile(path+"/FinishedAt.time", []byte(finishedAtStr), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/FinishedAt.time", []byte(finishedAtStr), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -536,7 +540,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 					default:
 						if (*h.JIDs)[uid].EndTime.IsZero() {
 							(*h.JIDs)[uid].EndTime = timeNow
-							if err := os.WriteFile(path+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
+							if err := os.WriteFile(filesPath+"/FinishedAt.time", []byte((*h.JIDs)[uid].EndTime.Format("2006-01-02 15:04:05.999999999 -0700 MST")), 0o644); err != nil {
 								statusCode = http.StatusInternalServerError
 								h.handleError(spanCtx, w, statusCode, err)
 								return
@@ -558,7 +562,7 @@ func (h *SidecarHandler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 						resp = append(resp, commonIL.PodStatus{PodName: pod.Name, PodUID: string(pod.UID), PodNamespace: pod.Namespace, Containers: containerStatuses})
 					}
 				}
-			} else if reason, at, failed := gangFailure(h.Config.DataRootFolder + pod.Namespace + "-" + uid); failed {
+			} else if reason, at, failed := gangFailure(filesPath); failed {
 				// Its group was not submitted (gang.go, failGangMember): no job will run it.
 				for _, ct := range pod.Spec.Containers {
 					containerStatuses = append(containerStatuses, terminatedContainerStatus(ct.Name, at, at, 1, ReasonGangNotSubmitted, reason))
