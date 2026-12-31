@@ -22,16 +22,12 @@ import (
 // nobody is the user that the tests which really switch users run as.
 var nobody = User{Name: "nobody", UID: 65534, GID: 65534, Groups: []uint32{65534}, Home: "/nonexistent"}
 
-// requireRoot skips a test that switches users unless it runs as root. (A
-// process with cap_setuid and cap_setgid may switch users too, but the tests
-// also need root to give files to another user.)
-//
-// Do not run the tests as root on a real system, such as a login node or your
-// own machine: run them as root only in a throwaway container or a pipeline.
+// requireRoot skips a test that switches users unless it runs as root: only
+// root (or a binary with cap_setuid and cap_setgid) may.
 func requireRoot(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() != 0 {
-		t.Skip("switching users needs root: run it only in a throwaway container")
+		t.Skip("switching users needs root")
 	}
 }
 
@@ -166,8 +162,7 @@ func TestSubmittedUserSurvivesRestart(t *testing.T) {
 	}
 }
 
-// The tests below really switch users, so they only run as root: do that only in
-// a throwaway container, never on a real system (see requireRoot).
+// The tests below really switch users, so they only run as root.
 
 func TestSetCommandUserRunsAsUser(t *testing.T) {
 	requireRoot(t)
