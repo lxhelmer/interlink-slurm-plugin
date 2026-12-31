@@ -34,9 +34,6 @@ var followChunk = 64 << 10
 // job is writing on another host; the next read usually works.
 const followReadRetries = 5
 
-// openLog opens a followed log. A variable so that tests can make it fail.
-var openLog = os.Open
-
 // hasJob reports whether the pod has a job. It reads h.JIDs under GangMu, as
 // StopHandler does, so that a poll does not read the map while a delete or a
 // gang submit writes it. A poll can wait behind a gang submit.
@@ -49,8 +46,8 @@ func (h *SidecarHandler) hasJob(ctx context.Context, podUID string) bool {
 // containerEnded reports whether a followed container has nothing more to write:
 // it wrote its status file, or the last status read reported it terminated, as for
 // a job cancelled, timed out or killed before the container could write the file.
-func containerEnded(podUID, container, statusPath string) bool {
-	if _, err := os.Stat(statusPath); err == nil { //nolint:gosec // the pod's files, as GetLogsHandler reads them
+func containerEnded(files podFileReader, podUID, container, statusPath string) bool {
+	if err := files.CheckExists(statusPath); err == nil {
 		return true
 	}
 	return reportedTerminated(podUID, container)
@@ -63,6 +60,7 @@ func (h *SidecarHandler) GetLogsFollowMode(
 	podUid string,
 	w http.ResponseWriter,
 	r *http.Request,
+	files podFileReader,
 	path string,
 	req commonIL.LogStruct,
 	containerOutputPath string,
@@ -88,7 +86,7 @@ func (h *SidecarHandler) GetLogsFollowMode(
 	podDirs := []string{path, h.Config.DataRootFolder + req.Namespace + "-" + podUid}
 	hadJob := false
 	for {
-		_, err := os.Stat(containerOutputPath) //nolint:gosec // the pod's files, as GetLogsHandler reads them
+		err := files.CheckExists(containerOutputPath)
 		if err == nil {
 			log.G(h.Ctx).Debug(sessionContextMessage, "found for follow mode the container logs ", containerOutputPath)
 			break
@@ -106,7 +104,7 @@ func (h *SidecarHandler) GetLogsFollowMode(
 				deleted = true
 			}
 		}
-		if deleted || containerEnded(podUid, req.ContainerName, containerStatusPath) || r.Context().Err() != nil {
+		if deleted || containerEnded(files, podUid, req.ContainerName, containerStatusPath) || r.Context().Err() != nil {
 			log.G(h.Ctx).Info(sessionContextMessage, "Container ended before its log ", containerOutputPath, " appeared, exiting following mode...")
 			return nil
 		}
@@ -128,7 +126,7 @@ func (h *SidecarHandler) GetLogsFollowMode(
 		if remaining >= 0 && remaining < want {
 			want = remaining
 		}
-		data, next, errRead := readLogFrom(containerOutputPath, offset, int64(want))
+		data, next, errRead := files.ReadFrom(containerOutputPath, offset, int64(want))
 		n := len(data)
 		if n > 0 {
 			if _, err := w.Write(data); err != nil {
@@ -177,7 +175,7 @@ func (h *SidecarHandler) GetLogsFollowMode(
 			// The JID disappeared, so the container is dead, probably from a POD delete request. Trying to get the latest log one last time.
 			isContainerDead = true
 			log.G(h.Ctx).Info(sessionContextMessage, "Container is found dead thanks to missing JID, reading last logs...")
-		case containerEnded(podUid, req.ContainerName, containerStatusPath):
+		case containerEnded(files, podUid, req.ContainerName, containerStatusPath):
 			// The status file exists or the status reported the container terminated. Trying to get the latest log one last time.
 			isContainerDead = true
 			log.G(h.Ctx).Info(sessionContextMessage, "Container is found dead thanks to status file or status, reading last logs...")
@@ -191,30 +189,6 @@ func (h *SidecarHandler) GetLogsFollowMode(
 	}
 	// No error, err = nil
 	return nil
-}
-
-// readLogFrom reads at most limit bytes of the file at path from offset, opening it
-// again each time: on a network filesystem such as rclone an open handle may never
-// see what the job appends from another host. A file that shrank below offset
-// (truncated) is read again from the start; a missing file reads as empty. It
-// returns what it read and the offset after it, also on a failed read.
-func readLogFrom(path string, offset, limit int64) ([]byte, int64, error) {
-	f, err := openLog(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, offset, nil
-		}
-		return nil, offset, err
-	}
-	defer f.Close()
-	if fi, err := f.Stat(); err == nil && fi.Size() < offset {
-		offset = 0
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, offset, err
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit))
-	return data, offset + int64(len(data)), err
 }
 
 // GetLogsHandler reads Jobs' output file to return what's logged inside.
@@ -273,6 +247,8 @@ func (h *SidecarHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) 
 			path = workDirPath
 		}
 	}
+	// With RunJobsAsPodUser on, the pod's files are read as its user.
+	files := podFileReaderForJob(spanCtx, h.Config, (*h.JIDs)[req.PodUID])
 	containerOutputPath := path + "/run-" + req.ContainerName + ".out"
 	var output []byte
 	if req.Opts.Timestamps {
@@ -281,18 +257,18 @@ func (h *SidecarHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) 
 		log.G(h.Ctx).Warning(sessionContextMessage, "unsupported option req.Opts.Timestamps, ignoring it")
 		// return
 	}
-	containerOutput, err := h.ReadLogs(containerOutputPath, span, spanCtx, w, sessionContextMessage)
+	containerOutput, err := h.ReadLogs(files, containerOutputPath, span, spanCtx, w, sessionContextMessage)
 	if err != nil {
 		log.G(h.Ctx).Warning(sessionContextMessage, "cannot find any container with this name, falling back to init containers")
 		containerOutputPath := path + "/init-" + req.ContainerName + ".out"
-		containerOutput, err = h.ReadLogs(containerOutputPath, span, spanCtx, w, sessionContextMessage)
+		containerOutput, err = h.ReadLogs(files, containerOutputPath, span, spanCtx, w, sessionContextMessage)
 		if err != nil {
 			// Error already handled in waitAndReadLogs
 			log.G(h.Ctx).Warning(sessionContextMessage, "cannot find any log for this container")
 			return
 		}
 	}
-	jobOutput, err := h.ReadLogs(path+"/"+"job.out", span, spanCtx, w, sessionContextMessage)
+	jobOutput, err := h.ReadLogs(files, path+"/"+"job.out", span, spanCtx, w, sessionContextMessage)
 	if err != nil {
 		// Error already handled in waitAndReadLogs
 		return
@@ -362,7 +338,7 @@ func (h *SidecarHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) 
 		}
 		// The headers and the log so far are sent: an error now only ends the
 		// stream, and goes to the plugin's log, not into the container's.
-		err := h.GetLogsFollowMode(spanCtx, req.PodUID, w, r, path, req, containerOutputPath, containerOutput, sessionContext)
+		err := h.GetLogsFollowMode(spanCtx, req.PodUID, w, r, files, path, req, containerOutputPath, containerOutput, sessionContext)
 		if err != nil {
 			span.AddEvent("follow mode error: " + err.Error())
 			log.G(h.Ctx).Error(sessionContextMessage, "follow mode error: ", err)
@@ -374,11 +350,11 @@ func (h *SidecarHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) 
 // Important to wait because if we don't wait and return empty array, it will generates a JSON unmarshall error in InterLink VK.
 // Fail for any error not related to file not existing (eg: permission error will raise an error).
 // Already handle error.
-func (h *SidecarHandler) ReadLogs(logsPath string, span trace.Span, ctx context.Context, w http.ResponseWriter, sessionContextMessage string) ([]byte, error) {
+func (h *SidecarHandler) ReadLogs(files podFileReader, logsPath string, span trace.Span, ctx context.Context, w http.ResponseWriter, sessionContextMessage string) ([]byte, error) {
 	var output []byte
 	var err error
 	log.G(h.Ctx).Info(sessionContextMessage, "reading file ", logsPath)
-	output, err = os.ReadFile(logsPath)
+	output, err = files.ReadFile(logsPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			log.G(h.Ctx).Info(sessionContextMessage, "file ", logsPath, " not found.")

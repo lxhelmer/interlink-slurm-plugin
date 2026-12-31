@@ -1139,13 +1139,13 @@ func TestReadComputeNode(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ComputeNodeFileName), []byte("node042.hpc.example.org\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := readComputeNode(dir); got != "node042.hpc.example.org" {
+		if got := readComputeNode(podFileReader{}, dir); got != "node042.hpc.example.org" {
 			t.Errorf("readComputeNode() = %q, want %q", got, "node042.hpc.example.org")
 		}
 	})
 
 	t.Run("a queued job has no file yet, which is not an error", func(t *testing.T) {
-		if got := readComputeNode(t.TempDir()); got != "" {
+		if got := readComputeNode(podFileReader{}, t.TempDir()); got != "" {
 			t.Errorf("readComputeNode() = %q, want empty", got)
 		}
 	})

@@ -28,8 +28,8 @@ const ComputeNodeFileName = "compute-node"
 // readComputeNode returns the compute node recorded for the job in podDir, or an
 // empty string if the job has not started yet. A missing file is the normal state
 // for a queued job, not an error.
-func readComputeNode(podDir string) string {
-	raw, err := os.ReadFile(filepath.Join(podDir, ComputeNodeFileName))
+func readComputeNode(files podFileReader, podDir string) string {
+	raw, err := files.ReadFile(filepath.Join(podDir, ComputeNodeFileName))
 	if err != nil {
 		return ""
 	}
