@@ -126,7 +126,7 @@ func TestPodFileReaderAsUser(t *testing.T) {
 }
 
 // TestPodFileReaderWithUserLookupError checks that when the pod's user could not
-// be found, nothing is read, not even as the plugin's own user.
+// be found, every read returns that error and no content.
 func TestPodFileReaderWithUserLookupError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run-main.out")
 	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
@@ -135,14 +135,14 @@ func TestPodFileReaderWithUserLookupError(t *testing.T) {
 	lookupErr := errors.New("sssd is down")
 	files := podFileReader{userLookupErr: lookupErr}
 
-	if _, err := files.ReadFile(path); !errors.Is(err, lookupErr) {
-		t.Errorf("ReadFile: err = %v, want %v", err, lookupErr)
+	if got, err := files.ReadFile(path); !errors.Is(err, lookupErr) || got != nil {
+		t.Errorf("ReadFile = %q, %v; want no content, %v", got, err, lookupErr)
 	}
 	if err := files.CheckExists(path); !errors.Is(err, lookupErr) {
 		t.Errorf("CheckExists: err = %v, want %v", err, lookupErr)
 	}
-	if _, next, err := files.ReadFrom(path, 2, 10); !errors.Is(err, lookupErr) || next != 2 {
-		t.Errorf("ReadFrom: next, err = %d, %v; want 2, %v", next, err, lookupErr)
+	if got, next, err := files.ReadFrom(path, 2, 10); !errors.Is(err, lookupErr) || got != nil || next != 2 {
+		t.Errorf("ReadFrom = %q, %d, %v; want no content, 2, %v", got, next, err, lookupErr)
 	}
 }
 
@@ -156,15 +156,15 @@ func TestPodFileReaderForJob(t *testing.T) {
 		name    string
 		config  SlurmConfig
 		job     *JidStruct
-		wantUID uint32 // 0: read directly
+		wantUID uint32 // 0: no user expected
 		wantErr string
 	}{
-		{name: "switch off reads directly", config: SlurmConfig{}, job: &JidStruct{User: "alice"}},
-		{name: "switch on reads as the recorded user", config: on, job: &JidStruct{User: "alice"}, wantUID: 1500},
-		{name: "no job yet reads directly", config: on, job: nil},
-		{name: "job submitted before the switch reads directly", config: on, job: &JidStruct{}},
-		{name: "unknown user", config: on, job: &JidStruct{User: "bob"}, wantErr: `looking up its user "bob"`},
-		{name: "user below MinUID", config: on, job: &JidStruct{User: "svc"}, wantErr: "below MinUID"},
+		{name: "RunJobsAsPodUser off: no user, even if one is recorded", config: SlurmConfig{}, job: &JidStruct{User: "alice"}},
+		{name: "RunJobsAsPodUser on: finds the job's recorded user", config: on, job: &JidStruct{User: "alice"}, wantUID: 1500},
+		{name: "pod has no job: no user", config: on, job: nil},
+		{name: "job has no recorded user: no user", config: on, job: &JidStruct{}},
+		{name: "recorded user does not exist: error", config: on, job: &JidStruct{User: "bob"}, wantErr: `looking up its user "bob"`},
+		{name: "recorded user's UID is below MinUID: error", config: on, job: &JidStruct{User: "svc"}, wantErr: "below MinUID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
