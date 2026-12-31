@@ -107,12 +107,19 @@ values:
   annotations:
     slurm-job.vk.io/flags: "--job-name=test-pod-cfg -t 2800"
     slurm-job.vk.io/image-root: "docker://"
+    # Only used with RUN_JOBS_AS_POD_USER=true
+    slurm-job.vk.io/user: "testuser"
 
   tolerations:
     - key: virtual-node.interlink/no-schedule
       operator: Exists
       effect: NoSchedule
 EOF
+
+# Add the tests that need RunJobsAsPodUser to the test suite
+if [ "${RUN_JOBS_AS_POD_USER:-false}" = "true" ]; then
+  cp "${PROJECT_ROOT}"/scripts/pod-user-tests/*.yaml vktestset/templates/
+fi
 
 # Setup Python virtual environment and install vk-test-set
 echo "Setting up Python environment..."

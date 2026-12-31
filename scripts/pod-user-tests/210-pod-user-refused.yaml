@@ -1,0 +1,75 @@
+## Pods refused for their user
+##
+## With RunJobsAsPodUser on, a pod without the slurm-job.vk.io/user annotation is
+## refused, and so is one whose user has a UID below MinUID (1000 by default).
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-user-{{ uuid }}
+  namespace: {{ namespace }}
+
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: {{ target_node }}
+
+  containers:
+  - name: should-not-run
+    image: busybox:1.36
+    command: ["/bin/sh", "-c"]
+    args: ["echo this should never run"]
+    imagePullPolicy: Always
+
+  dnsPolicy: ClusterFirst
+
+  tolerations: {{ tolerations | tojson }}
+
+---
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: root-user-{{ uuid }}
+  namespace: {{ namespace }}
+  annotations:
+    slurm-job.vk.io/user: root
+
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: {{ target_node }}
+
+  containers:
+  - name: should-not-run
+    image: busybox:1.36
+    command: ["/bin/sh", "-c"]
+    args: ["echo this should never run"]
+    imagePullPolicy: Always
+
+  dnsPolicy: ClusterFirst
+
+  tolerations: {{ tolerations | tojson }}
+
+################################################################################
+# VALIDATION
+timeout_seconds: 20
+check_pods:
+  - name: no-user-{{ uuid }}
+    namespace: {{ namespace }}
+    status: Failed
+
+  - name: root-user-{{ uuid }}
+    namespace: {{ namespace }}
+    status: Failed
+
+clean_configs:
+  - type: pod
+    name: no-user-{{ uuid }}
+    namespace: {{ namespace }}
+    condition: always
+
+  - type: pod
+    name: root-user-{{ uuid }}
+    namespace: {{ namespace }}
+    condition: always

@@ -3,6 +3,8 @@
 #
 # Usage: ./scripts/k3s-test-setup.sh
 # Requirements: sudo access (for K3s), Docker
+# Set RUN_JOBS_AS_POD_USER=true (here and for k3s-test-run.sh) to run each job
+# as the user in the pod's slurm-job.vk.io/user annotation.
 
 set -eo pipefail
 
@@ -143,6 +145,7 @@ Namespace: "default"
 Tsocks: false
 BashPath: /bin/bash
 EnableProbes: true
+RunJobsAsPodUser: ${RUN_JOBS_AS_POD_USER:-false}
 EOF
 
 cat > "${TEST_DIR}/interlink-config.yaml" <<EOF
@@ -177,6 +180,12 @@ if ! docker ps --filter "name=interlink-plugin" --filter "status=running" | grep
   exit 1
 fi
 echo "✓ SLURM plugin container started"
+
+if [ "${RUN_JOBS_AS_POD_USER:-false}" = "true" ]; then
+  echo "Creating the user that the test pods run as..."
+  docker exec interlink-plugin useradd --uid 2000 --create-home testuser
+  echo "✓ User testuser created"
+fi
 
 # ---------------------------------------------------------------------------
 # Smoke-test: verify sbatch and Apptainer work inside the plugin container

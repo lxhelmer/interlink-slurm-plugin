@@ -7,16 +7,30 @@ on:
 
 jobs:
   e2e:
-    name: e2e
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: e2e
+            run-jobs-as-pod-user: false
+          # The same tests with each job run as the user in the pod's annotation
+          - name: e2e-pod-user
+            run-jobs-as-pod-user: true
+    env:
+      RUN_JOBS_AS_POD_USER: ${{ matrix.run-jobs-as-pod-user }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Enable unprivileged user namespaces (required by Apptainer)
-        run: sudo sysctl -w kernel.unprivileged_userns_clone=1
+        run: |
+          sudo sysctl -w kernel.unprivileged_userns_clone=1
+          # Ubuntu's AppArmor blocks them for users other than root, such as the pod's user
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Setup e2e environment
         run: bash scripts/k3s-test-setup.sh
@@ -28,7 +42,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: e2e-test-logs
+          name: ${{ matrix.name }}-test-logs
           path: /tmp/interlink-test-*
           retention-days: 7
           if-no-files-found: ignore
