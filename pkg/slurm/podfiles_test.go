@@ -38,12 +38,11 @@ func TestPodFileReaderWithoutUser(t *testing.T) {
 	}
 }
 
-// TestPodFileReaderAsUser runs the helper commands as the user "nobody". Only
-// root may start a process as another user, so it is skipped otherwise.
+// TestPodFileReaderAsUser runs the helper commands as the user "nobody". It
+// is skipped unless it runs as root: do that only in a throwaway container, never
+// on a real system (see requireRoot).
 func TestPodFileReaderAsUser(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("needs root to run the helper as another user")
-	}
+	requireRoot(t)
 	const nobodyID = 65534
 	nobody := &User{Name: "nobody", UID: nobodyID, GID: nobodyID, Groups: []uint32{nobodyID}}
 
