@@ -151,7 +151,8 @@ func TestFollowDrainsTheLogAfterTheContainerEnded(t *testing.T) {
 	f := followLogs(t, h, pod, testContainer)
 	<-f.out.wrote
 	time.Sleep(5 * followPollInterval)
-	want := "hello\n" + strings.Repeat("0123456789", 10)
+	added := strings.Repeat("0123456789", 10)
+	want := "hello\n" + added
 	dir := memberDir(h.Config.DataRootFolder, string(pod.UID))
 	// Append, as a job does: os.WriteFile empties the log first, and the follow
 	// would start again from the beginning if it read the log just then.
@@ -159,7 +160,7 @@ func TestFollowDrainsTheLogAfterTheContainerEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := log.WriteString(strings.TrimPrefix(want, "hello\n")); err != nil {
+	if _, err := log.WriteString(added); err != nil {
 		t.Fatal(err)
 	}
 	if err := log.Close(); err != nil {
