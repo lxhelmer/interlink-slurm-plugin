@@ -239,6 +239,10 @@ func TestStatusReadsComputeNodeFromJobWorkDir(t *testing.T) {
 			if err := os.MkdirAll(workDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
+			// A submitted job always has its folder in DataRootFolder.
+			if err := os.MkdirAll(dataRoot+namespace+"-"+podUID, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(workDir, ComputeNodeFileName), []byte(node+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -280,6 +284,58 @@ func TestStatusReadsComputeNodeFromJobWorkDir(t *testing.T) {
 				t.Errorf("NodeName = %q, want %q (recorded in %s)", resp[0].NodeName, node, workDir)
 			}
 		})
+	}
+}
+
+// With the switch on, /status keeps the start and end time in DataRootFolder,
+// where LoadJIDs finds them after a restart, and writes the exit code of a
+// cancelled job into the work dir as the user.
+func TestStatusOfUserPod(t *testing.T) {
+	requireRoot(t)
+	h, pod, workDir := userPodHandler(t)
+	if code := createPodForTest(t, h, pod); code != http.StatusOK {
+		t.Fatalf("/create code = %d, want 200", code)
+	}
+	body, err := json.Marshal([]*v1.Pod{&pod})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filesPath := h.Config.DataRootFolder + "ns-" + string(pod.UID)
+	h.Config.Squeuepath = filepath.Join(openDir(t), "squeue")
+	for _, tt := range []struct{ state, timeFile string }{{"R", "StartedAt.time"}, {"CA", "FinishedAt.time"}} {
+		if err := os.WriteFile(h.Config.Squeuepath, []byte("#!/bin/sh\necho '0:0 "+tt.state+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		resetStatusCache()
+		rec := httptest.NewRecorder()
+		h.StatusHandler(rec, httptest.NewRequest(http.MethodGet, "/status", bytes.NewReader(body)))
+		var resp []commonIL.PodStatus
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("state %s: StatusHandler() code = %d, body %q", tt.state, rec.Code, rec.Body.String())
+		}
+		if len(resp) != 1 || len(resp[0].Containers) != 1 {
+			t.Fatalf("state %s: status = %+v, want one container", tt.state, resp)
+		}
+		if ended := resp[0].Containers[0].State.Terminated; tt.state == "CA" && (ended == nil || ended.ExitCode != 1) {
+			t.Errorf("cancelled job: container state = %+v, want terminated with exit code 1", resp[0].Containers[0].State)
+		}
+		if _, err := os.Stat(filepath.Join(filesPath, tt.timeFile)); err != nil {
+			t.Errorf("state %s: %v", tt.state, err)
+		}
+		if _, err := os.Stat(filepath.Join(workDir, tt.timeFile)); !os.IsNotExist(err) {
+			t.Errorf("state %s: %s is in the user's work dir (%v)", tt.state, tt.timeFile, err)
+		}
+	}
+	if uid, _ := ownerOf(t, filepath.Join(workDir, "init-workload.status")); uid != nobody.UID {
+		t.Errorf("the exit-code file belongs to UID %d, want the user's %d", uid, nobody.UID)
+	}
+
+	*h.JIDs = map[string]*JidStruct{}
+	if err := h.LoadJIDs(); err != nil {
+		t.Fatal(err)
+	}
+	if job := (*h.JIDs)[string(pod.UID)]; job == nil || job.StartTime.IsZero() || job.EndTime.IsZero() {
+		t.Errorf("after a restart the job is %+v, want its start and end time", job)
 	}
 }
 

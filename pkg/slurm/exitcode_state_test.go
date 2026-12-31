@@ -26,7 +26,7 @@ func TestExitCodeFallbackFollowsJobState(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.state+"/"+c.slurmCode, func(t *testing.T) {
 			dir := t.TempDir()
-			got, err := getExitCode(context.Background(), dir, "main", c.slurmCode, c.state, "")
+			got, err := getExitCode(context.Background(), podFileReader{}, dir, "main", c.slurmCode, c.state, "")
 			if err != nil {
 				t.Fatal(err)
 			}
