@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // podFileReader reads the files a pod's job writes in its work dir: container
@@ -128,10 +127,11 @@ func readFromDirectly(path string, offset, limit int64) ([]byte, int64, error) {
 // exiting 3 for a missing file: exit code 3 becomes an fs.ErrNotExist error for
 // path, so a missing file is told apart without reading error texts.
 func (r podFileReader) runHelperAsUser(path, script string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // e.g. a hung network filesystem
-	defer cancel()
+	// timeout stops the helper after 30 seconds, e.g. on a hung network filesystem.
+	// It runs as the user too: the plugin itself may not stop another user's
+	// process (that needs cap_kill), so a context's time limit has no effect here.
 	// "bash -c script name args...": name becomes $0, args become $1, $2, ...
-	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{"-c", script, "interlink-read-as-user"}, args...)...)
+	cmd := exec.Command("timeout", append([]string{"-k", "5", "30", "/bin/bash", "-c", script, "interlink-read-as-user"}, args...)...) //nolint:gosec // the scripts above, with paths as arguments
 	setCommandUser(cmd, r.user)
 	cmd.Dir = "/"
 	out, err := cmd.Output()
@@ -141,6 +141,9 @@ func (r podFileReader) runHelperAsUser(path, script string, args ...string) ([]b
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 { // the script found no file
 		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 124 { // timeout stopped the script
+		return nil, fmt.Errorf("reading %s as user %s (UID %d): no answer within 30 seconds", path, r.user.Name, r.user.UID)
 	}
 	if !errors.As(err, &exitErr) {
 		// The process did not start, e.g. the binary lacks cap_setuid/cap_setgid.
